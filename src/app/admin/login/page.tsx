@@ -95,7 +95,7 @@ export default function AdminLoginPage() {
         </form>
 
         <p className="mt-4 text-xs text-gray-500 text-center">
-          Demo: <span className="font-semibold text-black">admin</span> /{" "}
+          Details: <span className="font-semibold text-black">admin</span> /{" "}
           <span className="font-semibold text-black">admin123</span>
         </p>
       </div>

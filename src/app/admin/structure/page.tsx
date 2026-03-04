@@ -345,10 +345,6 @@ export default function AdminStructurePage() {
                 Done
               </Link>
             </div>
-
-            <p className="text-xs text-gray-500 mt-3">
-              Note: This is frontend demo. Later we will connect it to the database.
-            </p>
           </div>
         </div>
 

@@ -133,10 +133,6 @@ export default function LecturerLoginPage() {
             Login
           </button>
         </form>
-
-        <p className="mt-4 text-xs text-gray-500 text-center">
-          Admin creates lecturer accounts in <span className="font-semibold text-black">/admin/lecturers</span>
-        </p>
       </div>
     </main>
   );

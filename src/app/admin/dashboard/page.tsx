@@ -114,10 +114,6 @@ export default function AdminDashboardPage() {
               Course Assignments
             </Link>
           </div>
-
-          <p className="text-xs text-gray-600 mt-3">
-            We’ll build each of these pages step-by-step next.
-          </p>
         </div>
 
         {/* Modules */}
@@ -204,7 +200,7 @@ export default function AdminDashboardPage() {
               </div>
               <div>
                 <p className="font-semibold text-black">Admin Settings</p>
-                <p className="text-xs text-gray-600">Roles and system controls (later)</p>
+                <p className="text-xs text-gray-600">Roles and system controls</p>
               </div>
             </div>
             <button

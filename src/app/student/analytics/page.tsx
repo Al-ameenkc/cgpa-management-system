@@ -514,9 +514,6 @@ export default function StudentAnalyticsPage() {
         <div className="border border-gray-300 rounded-xl overflow-hidden">
           <div className="bg-black text-white px-4 py-3">
             <h2 className="font-semibold">Class Position Analytics</h2>
-            <p className="text-xs text-gray-300 mt-1">
-              Demo ranking now — this becomes real after backend integration
-            </p>
           </div>
 
           <div className="overflow-x-auto">

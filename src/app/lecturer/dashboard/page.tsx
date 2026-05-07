@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { supabase } from "@/lib/supabase";
 
 type LecturerProfile = {
+  id: string;
   name: string;
   username: string;
   department: string;
@@ -21,72 +23,187 @@ type Course = {
   semester: string;
 };
 
-type LecturerAssignment = {
+type LecturerDbRow = {
   id: string;
-  lecturerUsername: string;
-  lecturerName: string;
-  courseIds: string[];
-  session: string;
-  semester: string;
-  createdAt: string;
+  full_name: string;
+  username: string;
+  faculties: { name: string } | null;
+  departments: { name: string } | null;
 };
 
-const COURSES_KEY = "miu_courses_v1";
-const LECTURER_ASSIGN_KEY = "miu_lecturer_assignments_v1";
+type CourseDbRow = {
+  id: string;
+  code: string;
+  title: string;
+  unit: number;
+  level: string;
+  semester: string;
+  faculties: { name: string } | null;
+  departments: { name: string } | null;
+};
+
+type SubmittedResultItem = {
+  id: string;
+  courseCode: string;
+  courseTitle: string;
+  updatedAt: string;
+};
 
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
 
 export default function LecturerDashboardPage() {
   const [profile, setProfile] = useState<LecturerProfile | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
-  const [session] = useState("2025/2026");
-  const [semester] = useState("2nd Semester");
+  const [session, setSession] = useState("2025/2026");
+  const [semester, setSemester] = useState("2nd Semester");
 
   const [allCourses, setAllCourses] = useState<Course[]>([]);
-  const [assignments, setAssignments] = useState<LecturerAssignment[]>([]);
+  const [assignedCourseIds, setAssignedCourseIds] = useState<string[]>([]);
+  const [submittedResults, setSubmittedResults] = useState<SubmittedResultItem[]>([]);
 
   useEffect(() => {
-    const p = localStorage.getItem("lecturerProfile");
-    if (p) {
-      try {
-        setProfile(JSON.parse(p));
-      } catch {
-        setProfile(null);
+    const load = async () => {
+      setLoading(true);
+      setError("");
+      const pRaw = localStorage.getItem("lecturerProfile");
+      if (!pRaw) {
+        setLoading(false);
+        return;
       }
-    }
-
-    const c = localStorage.getItem(COURSES_KEY);
-    if (c) {
+      let parsedProfile: { username?: string } | null = null;
       try {
-        const parsed = JSON.parse(c) as Course[];
-        setAllCourses(Array.isArray(parsed) ? parsed : []);
+        parsedProfile = JSON.parse(pRaw) as { username?: string };
       } catch {
+        setLoading(false);
+        return;
+      }
+
+      const { data: lecturerRow } = await supabase
+        .from("lecturers")
+        .select("id, full_name, username, faculties(name), departments(name)")
+        .ilike("username", parsedProfile?.username ?? "")
+        .maybeSingle<LecturerDbRow>();
+
+      if (!lecturerRow) {
+        setError("Unable to load lecturer profile.");
+        setLoading(false);
+        return;
+      }
+
+      const lecturerProfile: LecturerProfile = {
+        id: lecturerRow.id,
+        name: lecturerRow.full_name,
+        username: lecturerRow.username,
+        faculty: lecturerRow.faculties?.name ?? "",
+        department: lecturerRow.departments?.name ?? "",
+      };
+      setProfile(lecturerProfile);
+      localStorage.setItem("lecturerProfile", JSON.stringify(lecturerProfile));
+
+      let resolvedSessionId = "";
+      let resolvedSessionName = "2025/2026";
+      let resolvedSemester = "2nd Semester";
+      const validSemesters = ["1st Semester", "2nd Semester", "Summer"];
+
+      const { data: settingsRow } = await supabase
+        .from("system_settings")
+        .select("current_session_id, current_semester")
+        .eq("id", 1)
+        .maybeSingle();
+      if (settingsRow?.current_semester && validSemesters.includes(settingsRow.current_semester)) {
+        resolvedSemester = settingsRow.current_semester;
+      }
+      if (settingsRow?.current_session_id) {
+        const { data: currentSession } = await supabase
+          .from("academic_sessions")
+          .select("id, name")
+          .eq("id", settingsRow.current_session_id)
+          .maybeSingle();
+        if (currentSession) {
+          resolvedSessionId = currentSession.id;
+          resolvedSessionName = currentSession.name;
+        }
+      }
+
+      setSession(resolvedSessionName);
+      setSemester(resolvedSemester);
+
+      if (!resolvedSessionId) {
         setAllCourses([]);
+        setAssignedCourseIds([]);
+        setLoading(false);
+        return;
       }
-    }
 
-    const a = localStorage.getItem(LECTURER_ASSIGN_KEY);
-    if (a) {
-      try {
-        const parsed = JSON.parse(a) as LecturerAssignment[];
-        setAssignments(Array.isArray(parsed) ? parsed : []);
-      } catch {
-        setAssignments([]);
+      const { data: assignmentRows } = await supabase
+        .from("lecturer_course_assignments")
+        .select("id")
+        .eq("lecturer_id", lecturerProfile.id)
+        .eq("session_id", resolvedSessionId)
+        .eq("semester", resolvedSemester);
+      const assignmentIds = (assignmentRows ?? []).map((row) => row.id);
+      if (!assignmentIds.length) {
+        setAllCourses([]);
+        setAssignedCourseIds([]);
+        setLoading(false);
+        return;
       }
-    }
+
+      const { data: assignmentCourses } = await supabase
+        .from("lecturer_assignment_courses")
+        .select("course_id")
+        .in("assignment_id", assignmentIds);
+      const courseIds = Array.from(new Set((assignmentCourses ?? []).map((r) => r.course_id)));
+      setAssignedCourseIds(courseIds);
+
+      if (!courseIds.length) {
+        setAllCourses([]);
+        setLoading(false);
+        return;
+      }
+
+      const { data: courseRows } = await supabase
+        .from("courses")
+        .select("id, code, title, unit, level, semester, faculties(name), departments(name)")
+        .in("id", courseIds)
+        .order("code", { ascending: true });
+      setAllCourses(
+        ((courseRows ?? []) as CourseDbRow[]).map((c) => ({
+          id: c.id,
+          code: c.code,
+          title: c.title,
+          unit: Number(c.unit ?? 0),
+          faculty: c.faculties?.name ?? "",
+          department: c.departments?.name ?? "",
+          level: c.level,
+          semester: c.semester,
+        }))
+      );
+
+      const { data: submittedRows } = await supabase
+        .from("course_results")
+        .select("id, updated_at, courses(code, title)")
+        .eq("lecturer_id", lecturerProfile.id)
+        .eq("session_id", resolvedSessionId)
+        .eq("semester", resolvedSemester)
+        .eq("status", "submitted")
+        .order("updated_at", { ascending: false });
+      setSubmittedResults(
+        (submittedRows ?? []).map((r) => ({
+          id: r.id,
+          courseCode: (r.courses as { code: string } | null)?.code ?? "N/A",
+          courseTitle: (r.courses as { title: string } | null)?.title ?? "Untitled Course",
+          updatedAt: r.updated_at,
+        }))
+      );
+      setLoading(false);
+    };
+
+    load();
   }, []);
-
-  const assignedCourseIds = useMemo(() => {
-    if (!profile?.username) return [];
-    const match = assignments.find(
-      (x) =>
-        x.lecturerUsername.toUpperCase() === profile.username.toUpperCase() &&
-        x.session === session &&
-        x.semester === semester
-    );
-    return match?.courseIds ?? [];
-  }, [assignments, profile, session, semester]);
 
   const assignedCourses = useMemo(() => {
     const map = new Map(allCourses.map((c) => [c.id, c]));
@@ -100,6 +217,8 @@ export default function LecturerDashboardPage() {
     // demo: assume all pending
     return totalAssigned;
   }, [totalAssigned]);
+
+  if (!profile && loading) return null;
 
   return (
     <main className="min-h-screen bg-white p-4 md:p-8">
@@ -153,23 +272,9 @@ export default function LecturerDashboardPage() {
           </div>
         </div>
 
-        {/* Quick actions */}
-        <div className="border border-gray-300 rounded-xl p-4">
-          <h2 className="text-lg font-semibold text-black mb-3">Quick Actions</h2>
-          <div className="flex flex-wrap gap-3">
-            <Link href="/lecturer/students" className={buttonClass}>
-              Students Record
-            </Link>
-
-            <Link href="/lecturer/dashboard" className={buttonClass}>
-              Refresh
-            </Link>
-
-            <Link href="/" className={buttonClass}>
-              Main Login
-            </Link>
-          </div>
-        </div>
+        {error && (
+          <div className="border border-red-200 bg-red-50 rounded-xl p-4 text-sm text-red-700">{error}</div>
+        )}
 
         {/* Assigned courses table */}
         <div className="border border-gray-300 rounded-xl overflow-hidden">
@@ -215,6 +320,42 @@ export default function LecturerDashboardPage() {
                   <tr className="border-t border-gray-200">
                     <td className="px-4 py-10 text-sm text-gray-600 text-center" colSpan={7}>
                       No courses assigned to you yet for {session} • {semester}. Ask admin to assign courses.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="border border-gray-300 rounded-xl overflow-hidden">
+          <div className="bg-black text-white px-4 py-3">
+            <h2 className="font-semibold">Submitted Results</h2>
+            <p className="text-xs text-gray-300 mt-1">Visible to student/admin portals</p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[700px]">
+              <thead className="bg-gray-100">
+                <tr className="text-left text-sm text-black">
+                  <th className="px-4 py-3 font-semibold">Course</th>
+                  <th className="px-4 py-3 font-semibold">Title</th>
+                  <th className="px-4 py-3 font-semibold">Last Submitted</th>
+                </tr>
+              </thead>
+              <tbody>
+                {submittedResults.map((item) => (
+                  <tr key={item.id} className="border-t border-gray-200">
+                    <td className="px-4 py-3 text-sm font-medium text-gray-900">{item.courseCode}</td>
+                    <td className="px-4 py-3 text-sm text-gray-900">{item.courseTitle}</td>
+                    <td className="px-4 py-3 text-sm text-gray-900">
+                      {new Date(item.updatedAt).toLocaleString("en-GB")}
+                    </td>
+                  </tr>
+                ))}
+                {submittedResults.length === 0 && (
+                  <tr className="border-t border-gray-200">
+                    <td className="px-4 py-10 text-sm text-gray-600 text-center" colSpan={3}>
+                      No submitted results yet for {session} • {semester}.
                     </td>
                   </tr>
                 )}

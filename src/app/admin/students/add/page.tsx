@@ -3,34 +3,15 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FaArrowLeft, FaCheck, FaChevronDown, FaPlus } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
-type Faculty = { id: string; name: string; departments: string[] };
-
-type Student = {
-  id: string;
-  fullName: string;
-  matric: string;
-  dob: string; // YYYY-MM-DD
-  faculty: string;
-  department: string;
-  level: string; // 100/200/300/400
-  passportDataUrl?: string; // base64 image
-  isLoginEnabled: boolean;
-  isCourseRegEnabled: boolean;
-  createdAt: string;
-};
-
-const STRUCTURE_KEY = "miu_structure_faculties_v1";
-const STUDENTS_KEY = "miu_students_v1";
+type Faculty = { id: string; name: string; departments: { id: string; name: string }[] };
 
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
 
 function normalizeMatric(value: string) {
   return value.trim().toUpperCase().replace(/\s+/g, "");
-}
-function makeStudentId(matric: string) {
-  return `STD_${normalizeMatric(matric)}`;
 }
 
 function CustomDropdown({
@@ -105,7 +86,6 @@ function CustomDropdown({
 
 export default function AdminAddStudentPage() {
   const [structure, setStructure] = useState<Faculty[]>([]);
-  const [students, setStudents] = useState<Student[]>([]);
 
   // form
   const [fullName, setFullName] = useState("");
@@ -120,36 +100,42 @@ export default function AdminAddStudentPage() {
   const [isCourseRegEnabled, setIsCourseRegEnabled] = useState(true);
 
   useEffect(() => {
-    const s = localStorage.getItem(STRUCTURE_KEY);
-    if (s) {
-      try {
-        const parsed = JSON.parse(s) as Faculty[];
-        if (Array.isArray(parsed)) {
-          setStructure(parsed);
-          setFaculty(parsed[0]?.name ?? "");
-          setDepartment(parsed[0]?.departments?.[0] ?? "");
-        }
-      } catch {}
-    }
+    const loadStructure = async () => {
+      const { data: facultyRows } = await supabase
+        .from("faculties")
+        .select("id, name")
+        .order("name", { ascending: true });
+      const { data: deptRows } = await supabase
+        .from("departments")
+        .select("id, name, faculty_id")
+        .order("name", { ascending: true });
 
-    const st = localStorage.getItem(STUDENTS_KEY);
-    if (st) {
-      try {
-        const parsed = JSON.parse(st) as Student[];
-        if (Array.isArray(parsed)) setStudents(parsed);
-      } catch {}
-    }
+      const deptMap = new Map<string, { id: string; name: string }[]>();
+      for (const d of deptRows ?? []) {
+        const list = deptMap.get(d.faculty_id) ?? [];
+        list.push({ id: d.id, name: d.name });
+        deptMap.set(d.faculty_id, list);
+      }
+
+      const parsed: Faculty[] = (facultyRows ?? []).map((f) => ({
+        id: f.id,
+        name: f.name,
+        departments: deptMap.get(f.id) ?? [],
+      }));
+
+      setStructure(parsed);
+      setFaculty(parsed[0]?.name ?? "");
+      setDepartment(parsed[0]?.departments?.[0]?.name ?? "");
+    };
+
+    loadStructure();
   }, []);
-
-  useEffect(() => {
-    localStorage.setItem(STUDENTS_KEY, JSON.stringify(students));
-  }, [students]);
 
   const facultyOptions = useMemo(() => structure.map((f) => f.name), [structure]);
 
   const departmentOptions = useMemo(() => {
     const fac = structure.find((f) => f.name === faculty);
-    return fac?.departments ?? [];
+    return (fac?.departments ?? []).map((d) => d.name);
   }, [structure, faculty]);
 
   useEffect(() => {
@@ -177,7 +163,7 @@ export default function AdminAddStudentPage() {
     reader.readAsDataURL(file);
   };
 
-  const addStudent = () => {
+  const addStudent = async () => {
     const n = fullName.trim();
     const m = normalizeMatric(matric);
     const d = dob.trim();
@@ -190,25 +176,38 @@ export default function AdminAddStudentPage() {
     if (!department) return alert("Select Department.");
     if (!level) return alert("Select Level.");
 
-    if (students.some((x) => x.matric.toUpperCase() === m)) {
+    const selectedFaculty = structure.find((x) => x.name === faculty);
+    const selectedDepartment = selectedFaculty?.departments.find((x) => x.name === department);
+    if (!selectedFaculty || !selectedDepartment) {
+      return alert("Selected faculty/department is invalid.");
+    }
+
+    const { data: existing, error: existingErr } = await supabase
+      .from("students")
+      .select("id")
+      .ilike("matric", m)
+      .maybeSingle();
+    if (existingErr) {
+      return alert(`Unable to validate student uniqueness: ${existingErr.message}`);
+    }
+    if (existing) {
       return alert("A student with this matric number already exists.");
     }
 
-    const newStudent: Student = {
-      id: makeStudentId(m),
-      fullName: n,
+    const { error: insertErr } = await supabase.from("students").insert({
+      full_name: n,
       matric: m,
       dob: d,
-      faculty,
-      department,
+      faculty_id: selectedFaculty.id,
+      department_id: selectedDepartment.id,
       level,
-      passportDataUrl,
-      isLoginEnabled,
-      isCourseRegEnabled,
-      createdAt: new Date().toISOString(),
-    };
-
-    setStudents((prev) => [newStudent, ...prev]);
+      passport_url: passportDataUrl ?? null,
+      is_login_enabled: isLoginEnabled,
+      is_course_reg_enabled: isCourseRegEnabled,
+    });
+    if (insertErr) {
+      return alert(`Unable to add student: ${insertErr.message}`);
+    }
 
     // keep context but clear identity fields
     setFullName("");

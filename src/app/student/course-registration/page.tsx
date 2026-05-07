@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { FaArrowLeft, FaPrint, FaTrash } from "react-icons/fa";
+import { FaArrowLeft, FaPrint } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
 type StudentProfile = {
   fullName: string;
@@ -13,20 +14,6 @@ type StudentProfile = {
   level: string;
   passportDataUrl?: string | null;
   isCourseRegEnabled?: boolean;
-};
-
-type Student = {
-  id: string;
-  fullName: string;
-  matric: string;
-  dob: string;
-  faculty: string;
-  department: string;
-  level: string;
-  passportDataUrl?: string;
-  isLoginEnabled: boolean;
-  isCourseRegEnabled: boolean;
-  createdAt: string;
 };
 
 type Course = {
@@ -40,29 +27,8 @@ type Course = {
   semester: string;
 };
 
-type GroupAssignment = {
-  id: string;
-  faculty: string;
-  department: string;
-  level: string;
-  semester: string;
-  session: string;
-  courseIds: string[];
-  createdAt: string;
-};
-
-type LecturerAssignment = {
-  id: string;
-  lecturerUsername: string;
-  lecturerName: string;
-  courseIds: string[];
-  session: string;
-  semester: string;
-  createdAt: string;
-};
-
 type CourseRegistration = {
-  id: string; // MATRIC__COURSEID__SESSION__SEM
+  id: string;
   matric: string;
   courseId: string;
   session: string;
@@ -70,62 +36,35 @@ type CourseRegistration = {
   createdAt: string;
 };
 
-const STUDENTS_KEY = "miu_students_v1";
-const COURSES_KEY = "miu_courses_v1";
-const GROUP_ASSIGN_KEY = "miu_group_assignments_v1";
-const LECTURER_ASSIGN_KEY = "miu_lecturer_assignments_v1";
-const COURSE_REG_KEY = "miu_course_registrations_v1";
+type LecturerAssignmentRow = {
+  id: string;
+  created_at: string;
+  lecturers: { full_name: string } | null;
+};
 
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
-
-const lightBtn =
-  "px-4 py-2 rounded-lg bg-white text-black text-sm border border-black hover:bg-gray-100 active:bg-black active:text-white transition";
-
-function buildGroupAssignmentId(
-  faculty: string,
-  department: string,
-  level: string,
-  semester: string,
-  session: string
-) {
-  return `GRP__${faculty}__${department}__${level}__${semester}__${session}`
-    .toUpperCase()
-    .replace(/\s+/g, "_");
-}
-
-function regId(matric: string, courseId: string, session: string, semester: string) {
-  return `${matric}__${courseId}__${session}__${semester}`.toUpperCase().replace(/\s+/g, "_");
-}
-
-function safeReadJSON<T>(key: string, fallback: T): T {
-  const raw = localStorage.getItem(key);
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 export default function StudentCourseRegistrationPage() {
   const router = useRouter();
 
   const [profile, setProfile] = useState<StudentProfile | null>(null);
+  const [studentId, setStudentId] = useState("");
+  const [sessionId, setSessionId] = useState("");
   const [blocked, setBlocked] = useState(false);
   const [blockMsg, setBlockMsg] = useState("");
 
-  const [session] = useState("2025/2026");
-  const [semester] = useState("2nd Semester");
+  const [session, setSession] = useState("2025/2026");
+  const [semester, setSemester] = useState("2nd Semester");
 
-  const [allCourses, setAllCourses] = useState<Course[]>([]);
-  const [groupAssignments, setGroupAssignments] = useState<GroupAssignment[]>([]);
-  const [lecturerAssignments, setLecturerAssignments] = useState<LecturerAssignment[]>([]);
+  const [assignedCourses, setAssignedCourses] = useState<Course[]>([]);
+  const [lecturerForCourseId, setLecturerForCourseId] = useState<Map<string, string>>(new Map());
   const [registrations, setRegistrations] = useState<CourseRegistration[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submittingCourseId, setSubmittingCourseId] = useState("");
 
-  // load + sync access
-  const load = () => {
+  const load = async () => {
+    setLoading(true);
     const pRaw = localStorage.getItem("studentProfile");
     if (!pRaw) {
       router.push("/student-login");
@@ -139,13 +78,35 @@ export default function StudentCourseRegistrationPage() {
       return;
     }
 
-    // sync access from admin DB
-    const students = safeReadJSON<Student[]>(STUDENTS_KEY, []);
-    const s = Array.isArray(students)
-      ? students.find((x) => x.matric.toUpperCase() === p!.matric.toUpperCase())
-      : null;
+    const { data: studentRow, error: studentErr } = await supabase
+      .from("students")
+      .select(
+        "id, full_name, matric, level, dob, passport_url, is_login_enabled, is_course_reg_enabled, faculty_id, department_id, faculties(name), departments(name)"
+      )
+      .ilike("matric", p!.matric)
+      .maybeSingle();
+    if (studentErr || !studentRow) {
+      setLoading(false);
+      setBlockMsg("Unable to load student record. Please contact admin.");
+      setBlocked(true);
+      setProfile(p);
+      return;
+    }
 
-    if (s && !s.isCourseRegEnabled) {
+    const syncedProfile: StudentProfile = {
+      fullName: studentRow.full_name,
+      matric: studentRow.matric,
+      faculty: (studentRow as any).faculties?.name ?? "",
+      department: (studentRow as any).departments?.name ?? "",
+      level: studentRow.level,
+      passportDataUrl: studentRow.passport_url ?? null,
+      isCourseRegEnabled: studentRow.is_course_reg_enabled,
+    };
+    localStorage.setItem("studentProfile", JSON.stringify(syncedProfile));
+    setProfile(syncedProfile);
+    setStudentId(studentRow.id);
+
+    if (!studentRow.is_course_reg_enabled) {
       setBlocked(true);
       setBlockMsg("Course registration access denied by admin.");
     } else {
@@ -153,19 +114,76 @@ export default function StudentCourseRegistrationPage() {
       setBlockMsg("");
     }
 
-    setProfile(p);
+    const validSemesters = ["1st Semester", "2nd Semester", "Summer"];
+    const metaRaw = localStorage.getItem("studentRegistrationMeta");
+    let targetSemester = "2nd Semester";
+    if (metaRaw) {
+      try {
+        const parsed = JSON.parse(metaRaw) as { semester?: string };
+        if (parsed?.semester && validSemesters.includes(parsed.semester)) {
+          targetSemester = parsed.semester;
+        }
+      } catch {}
+    }
+    let targetSessionId = "";
+    let targetSessionName = "";
 
-    const courses = safeReadJSON<Course[]>(COURSES_KEY, []);
-    setAllCourses(Array.isArray(courses) ? courses : []);
+    const { data: settingsRow, error: settingsErr } = await supabase
+      .from("system_settings")
+      .select("current_session_id, current_semester")
+      .eq("id", 1)
+      .maybeSingle();
+    if (!settingsErr && settingsRow?.current_semester && validSemesters.includes(settingsRow.current_semester)) {
+      targetSemester = settingsRow.current_semester;
+    }
+    setSemester(targetSemester);
 
-    const ga = safeReadJSON<GroupAssignment[]>(GROUP_ASSIGN_KEY, []);
-    setGroupAssignments(Array.isArray(ga) ? ga : []);
+    if (!settingsErr && settingsRow?.current_session_id) {
+      const { data: configuredSession } = await supabase
+        .from("academic_sessions")
+        .select("id, name, is_active")
+        .eq("id", settingsRow.current_session_id)
+        .maybeSingle();
+      if (configuredSession) {
+        targetSessionId = configuredSession.id;
+        targetSessionName = configuredSession.name;
+      }
+    }
 
-    const la = safeReadJSON<LecturerAssignment[]>(LECTURER_ASSIGN_KEY, []);
-    setLecturerAssignments(Array.isArray(la) ? la : []);
+    if (!targetSessionId) {
+      const { data: currentSession } = await supabase
+        .from("academic_sessions")
+        .select("id, name, is_active")
+        .eq("is_active", true)
+        .maybeSingle();
+      if (currentSession) {
+        targetSessionId = currentSession.id;
+        targetSessionName = currentSession.name;
+      }
+    }
 
-    const regs = safeReadJSON<CourseRegistration[]>(COURSE_REG_KEY, []);
-    setRegistrations(Array.isArray(regs) ? regs : []);
+    if (!targetSessionId) {
+      const { data: fallbackSession } = await supabase
+        .from("academic_sessions")
+        .select("id, name")
+        .order("name", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (fallbackSession) {
+        targetSessionId = fallbackSession.id;
+        targetSessionName = fallbackSession.name;
+      }
+    }
+
+    if (targetSessionId) {
+      setSession(targetSessionName);
+      setSessionId(targetSessionId);
+      localStorage.setItem(
+        "studentRegistrationMeta",
+        JSON.stringify({ session: targetSessionName, semester: targetSemester })
+      );
+    }
+    setLoading(false);
   };
 
   useEffect(() => {
@@ -176,48 +194,114 @@ export default function StudentCourseRegistrationPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const currentGroupAssignment = useMemo(() => {
-    if (!profile) return null;
-    const id = buildGroupAssignmentId(
-      profile.faculty,
-      profile.department,
-      profile.level,
-      semester,
-      session
-    );
-    return groupAssignments.find((g) => g.id === id) ?? null;
-  }, [groupAssignments, profile, semester, session]);
+  useEffect(() => {
+    const loadAssigned = async () => {
+      if (!studentId || !sessionId || !semester) return;
 
-  const assignedCourses = useMemo(() => {
-    if (!currentGroupAssignment) return [];
-    const allowed = new Set(currentGroupAssignment.courseIds);
-    return allCourses
-      .filter((c) => allowed.has(c.id))
-      .sort((a, b) => a.code.localeCompare(b.code));
-  }, [allCourses, currentGroupAssignment]);
+      const { data: studentRow } = await supabase
+        .from("students")
+        .select("faculty_id, department_id, level")
+        .eq("id", studentId)
+        .maybeSingle();
+      if (!studentRow) return;
 
-  const lecturerForCourseId = useMemo(() => {
-    const map = new Map<string, string>();
-    lecturerAssignments
-      .filter((a) => a.session === session && a.semester === semester)
-      .forEach((a) => {
-        a.courseIds.forEach((cid) => map.set(cid, a.lecturerName));
-      });
-    return map;
-  }, [lecturerAssignments, session, semester]);
+      const { data: groupAssignment } = await supabase
+        .from("group_course_assignments")
+        .select("id")
+        .eq("faculty_id", (studentRow as any).faculty_id)
+        .eq("department_id", (studentRow as any).department_id)
+        .eq("level", (studentRow as any).level)
+        .eq("session_id", sessionId)
+        .eq("semester", semester)
+        .maybeSingle();
+
+      if (!groupAssignment) {
+        setAssignedCourses([]);
+        return;
+      }
+
+      const { data: groupCourses } = await supabase
+        .from("group_assignment_courses")
+        .select("course_id")
+        .eq("assignment_id", groupAssignment.id);
+      const courseIds = (groupCourses ?? []).map((x) => x.course_id);
+      if (!courseIds.length) {
+        setAssignedCourses([]);
+        return;
+      }
+
+      const { data: courseRows } = await supabase
+        .from("courses")
+        .select("id, code, title, unit, level, semester, faculties(name), departments(name)")
+        .in("id", courseIds)
+        .order("code", { ascending: true });
+      const mappedCourses: Course[] = (courseRows ?? []).map((c: any) => ({
+        id: c.id,
+        code: c.code,
+        title: c.title,
+        unit: c.unit,
+        faculty: c.faculties?.name ?? "",
+        department: c.departments?.name ?? "",
+        level: c.level,
+        semester: c.semester,
+      }));
+      setAssignedCourses(mappedCourses);
+
+      const { data: lecturerAssignments } = await supabase
+        .from("lecturer_course_assignments")
+        .select("id, created_at, lecturers(full_name)")
+        .eq("session_id", sessionId)
+        .eq("semester", semester);
+      const assignmentIds = (lecturerAssignments ?? []).map((x) => x.id);
+      if (!assignmentIds.length) {
+        setLecturerForCourseId(new Map());
+      } else {
+        const { data: lecturerCourseRows } = await supabase
+          .from("lecturer_assignment_courses")
+          .select("assignment_id, course_id")
+          .in("assignment_id", assignmentIds);
+
+        const sortedAssignments = [...((lecturerAssignments ?? []) as LecturerAssignmentRow[])].sort((a, b) =>
+          String(a.created_at ?? "").localeCompare(String(b.created_at ?? ""))
+        );
+        const nameByAssignment = new Map<string, string>();
+        for (const a of sortedAssignments) {
+          nameByAssignment.set(a.id, a.lecturers?.full_name ?? "Not Assigned");
+        }
+        const map = new Map<string, string>();
+        for (const row of lecturerCourseRows ?? []) {
+          if (!map.has(row.course_id)) {
+            map.set(row.course_id, nameByAssignment.get(row.assignment_id) ?? "Not Assigned");
+          }
+        }
+        setLecturerForCourseId(map);
+      }
+
+      const { data: regRows } = await supabase
+        .from("course_registrations")
+        .select("id, course_id, created_at")
+        .eq("student_id", studentId)
+        .eq("session_id", sessionId)
+        .eq("semester", semester);
+      const mappedRegs: CourseRegistration[] = (regRows ?? []).map((r: any) => ({
+        id: r.id,
+        matric: profile?.matric ?? "",
+        courseId: r.course_id,
+        session,
+        semester,
+        createdAt: r.created_at,
+      }));
+      setRegistrations(mappedRegs);
+    };
+
+    loadAssigned();
+  }, [studentId, sessionId, semester, session, profile?.matric]);
 
   const myRegisteredCourseIds = useMemo(() => {
     if (!profile) return new Set<string>();
-    const ids = registrations
-      .filter(
-        (r) =>
-          r.matric.toUpperCase() === profile.matric.toUpperCase() &&
-          r.session === session &&
-          r.semester === semester
-      )
-      .map((r) => r.courseId);
+    const ids = registrations.map((r) => r.courseId);
     return new Set(ids);
-  }, [registrations, profile, session, semester]);
+  }, [registrations, profile]);
 
   const registeredCourses = useMemo(() => {
     const map = new Map(assignedCourses.map((c) => [c.id, c]));
@@ -231,10 +315,7 @@ export default function StudentCourseRegistrationPage() {
     [registeredCourses]
   );
 
-  const persistRegistrations = (next: CourseRegistration[]) => {
-    localStorage.setItem(COURSE_REG_KEY, JSON.stringify(next));
-    setRegistrations(next);
-
+  const persistRegistrations = () => {
     // also refresh slip data for print page
     if (!profile) return;
     localStorage.setItem(
@@ -250,35 +331,37 @@ export default function StudentCourseRegistrationPage() {
     );
   };
 
-  const registerCourse = (courseId: string) => {
-    if (!profile) return;
+  useEffect(() => {
+    persistRegistrations();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registeredCourses, lecturerForCourseId, profile?.matric, session, semester]);
+
+  const registerCourse = async (courseId: string) => {
+    if (!profile || !studentId || !sessionId) return;
     if (blocked) return;
-
-    const id = regId(profile.matric, courseId, session, semester);
-
-    // already registered?
-    if (registrations.some((r) => r.id === id)) return;
-
-    const next: CourseRegistration[] = [
+    const selectedCourse = assignedCourses.find((c) => c.id === courseId);
+    const ok = window.confirm(
+      `Are you sure you want to register ${selectedCourse?.code ?? "this course"}? You cannot unregister it yourself after registration.`
+    );
+    if (!ok) return;
+    setSubmittingCourseId(courseId);
+    const { error } = await supabase.from("course_registrations").upsert(
       {
-        id,
-        matric: profile.matric.toUpperCase(),
-        courseId,
-        session,
+        student_id: studentId,
+        course_id: courseId,
+        session_id: sessionId,
         semester,
-        createdAt: new Date().toISOString(),
       },
-      ...registrations,
-    ];
-
-    persistRegistrations(next);
-  };
-
-  const removeCourse = (courseId: string) => {
-    if (!profile) return;
-    const id = regId(profile.matric, courseId, session, semester);
-    const next = registrations.filter((r) => r.id !== id);
-    persistRegistrations(next);
+      { onConflict: "student_id,course_id,session_id,semester" }
+    );
+    if (error) {
+      setSubmittingCourseId("");
+      alert(`Unable to register course: ${error.message}`);
+      return;
+    }
+    setSubmittingCourseId("");
+    alert("Course registered successfully. Any unregister action must be done by admin.");
+    await load();
   };
 
   if (!profile) return null;
@@ -319,7 +402,7 @@ export default function StudentCourseRegistrationPage() {
           </div>
         )}
 
-        {!currentGroupAssignment && (
+        {!loading && assignedCourses.length === 0 && (
           <div className="border border-gray-300 rounded-2xl p-4 md:p-6">
             <p className="text-sm text-gray-700">
               No course assignment found for your group. Admin must assign courses in{" "}
@@ -345,6 +428,13 @@ export default function StudentCourseRegistrationPage() {
               <FaPrint className="text-xs" />
               Print Course Form
             </Link>
+            <Link
+              href="/student/exam-card"
+              className={`${buttonClass} inline-flex items-center gap-2`}
+            >
+              <FaPrint className="text-xs" />
+              Print Exam Card
+            </Link>
           </div>
 
           {registeredCourses.length === 0 ? (
@@ -360,23 +450,17 @@ export default function StudentCourseRegistrationPage() {
                       <p className="text-sm font-semibold text-black">
                         {c.code} • {c.unit} Unit(s)
                       </p>
-                      <p className="text-sm text-gray-800 mt-1">{c.title}</p>
-                      <p className="text-xs text-gray-600 mt-1">
+                      <p className="text-sm text-black mt-1">{c.title}</p>
+                      <p className="text-xs text-black mt-1">
                         Lecturer:{" "}
-                        <span className="font-semibold text-gray-800">
+                        <span className="font-semibold text-black">
                           {lecturerForCourseId.get(c.id) ?? "Not Assigned"}
                         </span>
                       </p>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => removeCourse(c.id)}
-                      className="h-9 w-9 rounded-lg border border-black bg-black text-white hover:bg-gray-800 active:bg-white active:text-black transition flex items-center justify-center"
-                      title="Remove course"
-                    >
-                      <FaTrash className="text-xs" />
-                    </button>
+                    <span className="text-xs text-black font-semibold border border-black rounded-lg px-2 py-1 h-fit">
+                      Registered
+                    </span>
                   </div>
                 </div>
               ))}
@@ -394,7 +478,11 @@ export default function StudentCourseRegistrationPage() {
           </div>
 
           <div className="p-4 md:p-6 space-y-3">
-            {assignedCourses.length === 0 ? (
+            {loading ? (
+              <div className="border border-gray-200 rounded-xl p-4 text-sm text-gray-700">
+                Loading assigned courses...
+              </div>
+            ) : assignedCourses.length === 0 ? (
               <div className="border border-gray-200 rounded-xl p-4 text-sm text-gray-700">
                 No assigned courses available.
               </div>
@@ -410,32 +498,27 @@ export default function StudentCourseRegistrationPage() {
                       <p className="text-sm font-semibold text-black">
                         {c.code} • {c.unit} Unit(s)
                       </p>
-                      <p className="text-sm text-gray-800 mt-1">{c.title}</p>
-                      <p className="text-xs text-gray-600 mt-1">
+                      <p className="text-sm text-black mt-1">{c.title}</p>
+                      <p className="text-xs text-black mt-1">
                         Lecturer:{" "}
-                        <span className="font-semibold text-gray-800">
+                        <span className="font-semibold text-black">
                           {lecturerForCourseId.get(c.id) ?? "Not Assigned"}
                         </span>
                       </p>
                     </div>
 
                     {isRegistered ? (
-                      <button
-                        type="button"
-                        onClick={() => removeCourse(c.id)}
-                        disabled={blocked}
-                        className={`${lightBtn} ${blocked ? "opacity-60 cursor-not-allowed" : ""}`}
-                      >
-                        Remove
-                      </button>
+                      <span className="text-xs border border-black rounded-lg px-3 py-2 text-black">
+                        Already Registered (Only Admin Can Remove)
+                      </span>
                     ) : (
                       <button
                         type="button"
                         onClick={() => registerCourse(c.id)}
-                        disabled={blocked}
+                        disabled={blocked || submittingCourseId === c.id}
                         className={`${buttonClass} ${blocked ? "opacity-60 cursor-not-allowed" : ""}`}
                       >
-                        Register Course
+                        {submittingCourseId === c.id ? "Registering..." : "Register Course"}
                       </button>
                     )}
                   </div>

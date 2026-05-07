@@ -4,22 +4,19 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { FaArrowLeft, FaUserGraduate } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
-type Student = {
-  id: string;
-  fullName: string;
+type StudentRow = {
+  full_name: string;
   matric: string;
-  dob: string; // YYYY-MM-DD
-  faculty: string;
-  department: string;
+  dob: string;
   level: string;
-  passportDataUrl?: string;
-  isLoginEnabled: boolean;
-  isCourseRegEnabled: boolean;
-  createdAt: string;
+  passport_url?: string | null;
+  is_login_enabled: boolean;
+  is_course_reg_enabled: boolean;
+  faculties?: { name: string } | null;
+  departments?: { name: string } | null;
 };
-
-const STUDENTS_KEY = "miu_students_v1";
 
 function normalizeMatric(value: string) {
   return value.trim().toUpperCase().replace(/\s+/g, "");
@@ -32,7 +29,7 @@ export default function StudentLoginPage() {
   const [dob, setDob] = useState(""); // YYYY-MM-DD
   const [error, setError] = useState<string>("");
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError("");
 
@@ -42,32 +39,29 @@ export default function StudentLoginPage() {
     if (!m) return setError("Please enter your Matric Number.");
     if (!d) return setError("Please select your Date of Birth.");
 
-    const raw = localStorage.getItem(STUDENTS_KEY);
-    if (!raw) {
-      return setError("No student profiles found. Please contact admin.");
+    const { data: student, error: studentError } = await supabase
+      .from("students")
+      .select(
+        "full_name, matric, dob, level, passport_url, is_login_enabled, is_course_reg_enabled, faculties(name), departments(name)"
+      )
+      .ilike("matric", m)
+      .maybeSingle<StudentRow>();
+
+    if (studentError) {
+      return setError("Unable to validate student profile. Please try again.");
     }
 
-    let students: Student[] = [];
-    try {
-      students = JSON.parse(raw) as Student[];
-      if (!Array.isArray(students)) students = [];
-    } catch {
-      return setError("Student database is corrupted (demo storage). Please contact admin.");
-    }
-
-    // must exist (admin created)
-    const student = students.find((s) => s.matric.toUpperCase() === m);
     if (!student) {
       return setError("Student profile not found. Please contact admin.");
     }
 
     // access check
-    if (!student.isLoginEnabled) {
+    if (!student.is_login_enabled) {
       return setError("Login access denied by admin.");
     }
 
     // dob check
-    if (student.dob !== d) {
+    if (String(student.dob) !== d) {
       return setError("Incorrect Date of Birth.");
     }
 
@@ -75,15 +69,15 @@ export default function StudentLoginPage() {
     localStorage.setItem(
       "studentProfile",
       JSON.stringify({
-        fullName: student.fullName,
+        fullName: student.full_name,
         matric: student.matric,
         dob: student.dob,
-        faculty: student.faculty,
-        department: student.department,
+        faculty: student.faculties?.name ?? "",
+        department: student.departments?.name ?? "",
         level: student.level,
-        passportDataUrl: student.passportDataUrl ?? null,
-        isLoginEnabled: student.isLoginEnabled,
-        isCourseRegEnabled: student.isCourseRegEnabled,
+        passportDataUrl: student.passport_url ?? null,
+        isLoginEnabled: student.is_login_enabled,
+        isCourseRegEnabled: student.is_course_reg_enabled,
       })
     );
 

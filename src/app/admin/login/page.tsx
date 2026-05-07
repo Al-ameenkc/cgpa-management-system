@@ -5,19 +5,23 @@ import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { FaArrowLeft, FaUserShield } from "react-icons/fa";
 
+const ADMIN_PASSWORD = process.env.NEXT_PUBLIC_ADMIN_PASSWORD ?? "";
+
 export default function AdminLoginPage() {
   const router = useRouter();
-  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setError("");
 
-    const validUsername = "admin";
-    const validPassword = "admin123";
+    if (!ADMIN_PASSWORD) {
+      setError("Admin password is not configured.");
+      return;
+    }
 
-    if (username.trim().toLowerCase() === validUsername && password === validPassword) {
+    if (password === ADMIN_PASSWORD) {
       setError("");
       localStorage.setItem(
         "adminSession",
@@ -31,7 +35,7 @@ export default function AdminLoginPage() {
       return;
     }
 
-    setError("Invalid admin username or password.");
+    setError("Invalid admin password.");
   };
 
   return (
@@ -59,17 +63,6 @@ export default function AdminLoginPage() {
 
         <form className="space-y-4" onSubmit={handleSubmit}>
           <div>
-            <label className="block text-sm font-medium text-black mb-1.5">Username</label>
-            <input
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="e.g. admin"
-              className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-black placeholder:text-gray-400 outline-none focus:border-black"
-            />
-          </div>
-
-          <div>
             <label className="block text-sm font-medium text-black mb-1.5">Password</label>
             <input
               type="password"
@@ -93,11 +86,6 @@ export default function AdminLoginPage() {
             Login
           </button>
         </form>
-
-        <p className="mt-4 text-xs text-gray-500 text-center">
-          Details: <span className="font-semibold text-black">admin</span> /{" "}
-          <span className="font-semibold text-black">admin123</span>
-        </p>
       </div>
     </main>
   );

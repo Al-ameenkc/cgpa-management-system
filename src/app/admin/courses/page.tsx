@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FaArrowLeft, FaPlus, FaTrash, FaChevronDown, FaCheck } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
-type Faculty = { id: string; name: string; departments: string[] };
+type Faculty = { id: string; name: string; departments: { id: string; name: string }[] };
 
 type Course = {
   id: string;
@@ -17,29 +18,8 @@ type Course = {
   semester: string;
 };
 
-const STRUCTURE_KEY = "miu_structure_faculties_v1";
-const COURSES_KEY = "miu_courses_v1";
-
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
-
-function safeReadJSON<T>(key: string, fallback: T): T {
-  const raw = localStorage.getItem(key);
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function makeCourseId(code: string, dept: string, level: string, semester: string) {
-  return `${code.trim().toUpperCase()}__${dept.trim().toUpperCase()}__${level}__${semester
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, "_")}`;
-}
 
 function CustomDropdown({
   label,
@@ -126,16 +106,48 @@ export default function AdminCoursesPage() {
 
   const [query, setQuery] = useState("");
 
-  const load = () => {
-    const s = safeReadJSON<Faculty[]>(STRUCTURE_KEY, []);
-    if (Array.isArray(s)) {
-      setStructure(s);
-      if (!faculty) setFaculty(s[0]?.name ?? "");
-      if (!department) setDepartment(s[0]?.departments?.[0] ?? "");
+  const load = async () => {
+    const { data: facultyRows } = await supabase
+      .from("faculties")
+      .select("id, name")
+      .order("name", { ascending: true });
+    const { data: deptRows } = await supabase
+      .from("departments")
+      .select("id, name, faculty_id")
+      .order("name", { ascending: true });
+
+    const deptMap = new Map<string, { id: string; name: string }[]>();
+    for (const d of deptRows ?? []) {
+      const list = deptMap.get(d.faculty_id) ?? [];
+      list.push({ id: d.id, name: d.name });
+      deptMap.set(d.faculty_id, list);
     }
 
-    const c = safeReadJSON<Course[]>(COURSES_KEY, []);
-    setCourses(Array.isArray(c) ? c : []);
+    const s: Faculty[] = (facultyRows ?? []).map((f) => ({
+      id: f.id,
+      name: f.name,
+      departments: deptMap.get(f.id) ?? [],
+    }));
+    setStructure(s);
+    if (!faculty) setFaculty(s[0]?.name ?? "");
+    if (!department) setDepartment(s[0]?.departments?.[0]?.name ?? "");
+
+    const { data: courseRows } = await supabase
+      .from("courses")
+      .select("id, code, title, unit, level, semester, faculties(name), departments(name)")
+      .order("code", { ascending: true });
+
+    const mapped: Course[] = (courseRows ?? []).map((c: any) => ({
+      id: c.id,
+      code: c.code,
+      title: c.title,
+      unit: c.unit,
+      level: c.level,
+      semester: c.semester,
+      faculty: c.faculties?.name ?? "",
+      department: c.departments?.name ?? "",
+    }));
+    setCourses(mapped);
   };
 
   useEffect(() => {
@@ -150,7 +162,7 @@ export default function AdminCoursesPage() {
 
   const departmentOptions = useMemo(() => {
     const fac = structure.find((f) => f.name === faculty);
-    return fac?.departments ?? [];
+    return (fac?.departments ?? []).map((d) => d.name);
   }, [structure, faculty]);
 
   useEffect(() => {
@@ -172,7 +184,7 @@ export default function AdminCoursesPage() {
     });
   }, [courses, query]);
 
-  const addCourse = () => {
+  const addCourse = async () => {
     const cCode = code.trim().toUpperCase();
     const cTitle = title.trim();
     const cFaculty = faculty.trim();
@@ -189,47 +201,43 @@ export default function AdminCoursesPage() {
     if (!cSem) return alert("Select Semester.");
     if (Number.isNaN(cUnitNum) || cUnitNum <= 0 || cUnitNum > 12) return alert("Unit must be 1–12.");
 
-    const id = makeCourseId(cCode, cDept, cLevel, cSem);
-
-    const existing = safeReadJSON<Course[]>(COURSES_KEY, []);
-    const list = Array.isArray(existing) ? existing : [];
-
-    if (list.some((x) => x.id === id)) {
-      return alert("This course already exists for that department/level/semester.");
+    const selectedFaculty = structure.find((f) => f.name === cFaculty);
+    const selectedDepartment = selectedFaculty?.departments.find((d) => d.name === cDept);
+    if (!selectedFaculty || !selectedDepartment) {
+      return alert("Selected faculty/department is invalid.");
     }
 
-    const newCourse: Course = {
-      id,
+    const { error: insertErr } = await supabase.from("courses").insert({
       code: cCode,
       title: cTitle,
       unit: cUnitNum,
-      faculty: cFaculty,
-      department: cDept,
+      faculty_id: selectedFaculty.id,
+      department_id: selectedDepartment.id,
       level: cLevel,
       semester: cSem,
-    };
-
-    const next = [newCourse, ...list];
-    localStorage.setItem(COURSES_KEY, JSON.stringify(next));
-    setCourses(next);
+    });
+    if (insertErr) {
+      return alert(`Unable to save course: ${insertErr.message}`);
+    }
 
     setCode("");
     setTitle("");
     setUnit("2");
-
-    alert("Course saved successfully.");
+    await load();
   };
 
-  const deleteCourse = (id: string) => {
+  const deleteCourse = async (id: string) => {
     const course = courses.find((c) => c.id === id);
     if (!course) return;
 
     const ok = confirm(`Delete course ${course.code}?`);
     if (!ok) return;
-
-    const next = courses.filter((c) => c.id !== id);
-    localStorage.setItem(COURSES_KEY, JSON.stringify(next));
-    setCourses(next);
+    const { error: delErr } = await supabase.from("courses").delete().eq("id", id);
+    if (delErr) {
+      alert(`Unable to delete course: ${delErr.message}`);
+      return;
+    }
+    await load();
   };
 
   return (
@@ -295,7 +303,7 @@ export default function AdminCoursesPage() {
             <CustomDropdown
               label="Semester"
               value={semester}
-              options={["1st Semester", "2nd Semester"]}
+              options={["1st Semester", "2nd Semester", "Summer"]}
               onChange={setSemester}
             />
 

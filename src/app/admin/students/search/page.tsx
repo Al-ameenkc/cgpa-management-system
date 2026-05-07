@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FaArrowLeft, FaCheck, FaChevronDown } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
-type Faculty = { id: string; name: string; departments: string[] };
+type Faculty = { id: string; name: string; departments: { id: string; name: string }[] };
 
 type Student = {
   id: string;
@@ -19,9 +20,6 @@ type Student = {
   isCourseRegEnabled: boolean;
   createdAt: string;
 };
-
-const STRUCTURE_KEY = "miu_structure_faculties_v1";
-const STUDENTS_KEY = "miu_students_v1";
 
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
@@ -99,6 +97,7 @@ function CustomDropdown({
 export default function AdminStudentSearchPage() {
   const [structure, setStructure] = useState<Faculty[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
+  const [loading, setLoading] = useState(true);
 
   const [q, setQ] = useState("");
 
@@ -110,21 +109,56 @@ export default function AdminStudentSearchPage() {
   const [courseRegAccess, setCourseRegAccess] = useState("All"); // All/Enabled/Disabled
 
   useEffect(() => {
-    const s = localStorage.getItem(STRUCTURE_KEY);
-    if (s) {
-      try {
-        const parsed = JSON.parse(s) as Faculty[];
-        if (Array.isArray(parsed)) setStructure(parsed);
-      } catch {}
-    }
+    const load = async () => {
+      setLoading(true);
+      const { data: facultyRows } = await supabase
+        .from("faculties")
+        .select("id, name")
+        .order("name", { ascending: true });
+      const { data: deptRows } = await supabase
+        .from("departments")
+        .select("id, name, faculty_id")
+        .order("name", { ascending: true });
 
-    const st = localStorage.getItem(STUDENTS_KEY);
-    if (st) {
-      try {
-        const parsed = JSON.parse(st) as Student[];
-        if (Array.isArray(parsed)) setStudents(parsed);
-      } catch {}
-    }
+      const deptMap = new Map<string, { id: string; name: string }[]>();
+      for (const d of deptRows ?? []) {
+        const list = deptMap.get(d.faculty_id) ?? [];
+        list.push({ id: d.id, name: d.name });
+        deptMap.set(d.faculty_id, list);
+      }
+
+      const facs: Faculty[] = (facultyRows ?? []).map((f) => ({
+        id: f.id,
+        name: f.name,
+        departments: deptMap.get(f.id) ?? [],
+      }));
+      setStructure(facs);
+
+      const { data: studentRows } = await supabase
+        .from("students")
+        .select(
+          "id, full_name, matric, dob, level, passport_url, is_login_enabled, is_course_reg_enabled, created_at, faculties(name), departments(name)"
+        )
+        .order("created_at", { ascending: false });
+
+      const mapped: Student[] = (studentRows ?? []).map((s: any) => ({
+        id: s.id,
+        fullName: s.full_name,
+        matric: s.matric,
+        dob: s.dob,
+        faculty: s.faculties?.name ?? "",
+        department: s.departments?.name ?? "",
+        level: s.level,
+        passportDataUrl: s.passport_url ?? undefined,
+        isLoginEnabled: Boolean(s.is_login_enabled),
+        isCourseRegEnabled: Boolean(s.is_course_reg_enabled),
+        createdAt: s.created_at,
+      }));
+      setStudents(mapped);
+      setLoading(false);
+    };
+
+    load();
   }, []);
 
   const facultyOptions = useMemo(() => {
@@ -134,11 +168,11 @@ export default function AdminStudentSearchPage() {
   const departmentOptions = useMemo(() => {
     if (faculty === "All Faculties") {
       const all = new Set<string>();
-      structure.forEach((f) => f.departments.forEach((d) => all.add(d)));
+      structure.forEach((f) => f.departments.forEach((d) => all.add(d.name)));
       return ["All Departments", ...Array.from(all).sort()];
     }
     const fac = structure.find((f) => f.name === faculty);
-    return ["All Departments", ...(fac?.departments ?? [])];
+    return ["All Departments", ...((fac?.departments ?? []).map((d) => d.name))];
   }, [structure, faculty]);
 
   useEffect(() => {
@@ -225,7 +259,7 @@ export default function AdminStudentSearchPage() {
 
             <div className="xl:col-span-4 flex items-end justify-between gap-3">
               <div className="text-sm text-gray-700">
-                Showing <span className="font-semibold text-black">{filtered.length}</span> of{" "}
+                Showing <span className="font-semibold text-black">{loading ? 0 : filtered.length}</span> of{" "}
                 <span className="font-semibold text-black">{students.length}</span>
               </div>
 
@@ -300,7 +334,15 @@ export default function AdminStudentSearchPage() {
                   </tr>
                 ))}
 
-                {filtered.length === 0 && (
+                {loading && (
+                  <tr className="border-t border-gray-200">
+                    <td colSpan={7} className="px-4 py-10 text-center text-sm text-gray-600">
+                      Loading students...
+                    </td>
+                  </tr>
+                )}
+
+                {!loading && filtered.length === 0 && (
                   <tr className="border-t border-gray-200">
                     <td colSpan={7} className="px-4 py-10 text-center text-sm text-gray-600">
                       No students found.

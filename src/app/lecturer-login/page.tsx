@@ -4,18 +4,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { FaArrowLeft, FaChalkboardTeacher } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
-type Lecturer = {
-  id: string;
-  name: string;
+type LecturerRow = {
+  full_name: string;
   username: string;
-  password: string;
-  faculty: string;
-  department: string;
-  createdAt: string;
+  password_hash: string | null;
+  faculties?: { name: string } | null;
+  departments?: { name: string } | null;
 };
-
-const LECTURERS_KEY = "miu_lecturers_v1";
 
 export default function LecturerLoginPage() {
   const router = useRouter();
@@ -24,37 +21,32 @@ export default function LecturerLoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
 
-  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
-    const u = username.trim().toUpperCase();
+    const u = username.trim();
     const p = password;
 
     if (!u) return setError("Please enter your username.");
     if (!p) return setError("Please enter your password.");
 
-    const raw = localStorage.getItem(LECTURERS_KEY);
-    if (!raw) {
-      setError("No lecturers found. Please contact admin.");
+    const { data: lec, error: lecturerError } = await supabase
+      .from("lecturers")
+      .select("full_name, username, password_hash, faculties(name), departments(name)")
+      .ilike("username", u)
+      .maybeSingle<LecturerRow>();
+
+    if (lecturerError) {
+      setError("Unable to validate lecturer profile. Please try again.");
       return;
     }
 
-    let lecturers: Lecturer[] = [];
-    try {
-      lecturers = JSON.parse(raw) as Lecturer[];
-      if (!Array.isArray(lecturers)) lecturers = [];
-    } catch {
-      setError("Lecturer database is corrupted (demo storage).");
-      return;
-    }
-
-    const lec = lecturers.find((l) => l.username.toUpperCase() === u);
     if (!lec) {
       setError("Lecturer not found. Please contact admin.");
       return;
     }
 
-    if (lec.password !== p) {
+    if ((lec.password_hash ?? "") !== p) {
       setError("Incorrect password.");
       return;
     }
@@ -63,10 +55,10 @@ export default function LecturerLoginPage() {
     localStorage.setItem(
       "lecturerProfile",
       JSON.stringify({
-        name: lec.name,
-        username: lec.username.toUpperCase(),
-        faculty: lec.faculty,
-        department: lec.department,
+        name: lec.full_name,
+        username: lec.username,
+        faculty: lec.faculties?.name ?? "",
+        department: lec.departments?.name ?? "",
       })
     );
 

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FaArrowLeft, FaUserPlus, FaSearch, FaIdCard } from "react-icons/fa";
+import { FaArrowLeft, FaUserPlus, FaSearch } from "react-icons/fa";
 
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
@@ -34,7 +34,7 @@ export default function AdminStudentsHomePage() {
         </div>
 
         {/* Navigation cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="border border-gray-300 rounded-2xl p-5">
             <div className="flex items-center gap-3">
               <div className="h-10 w-10 rounded-lg bg-black text-white flex items-center justify-center">
@@ -67,24 +67,6 @@ export default function AdminStudentsHomePage() {
             </Link>
           </div>
 
-          <div className="border border-gray-300 rounded-2xl p-5">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-lg bg-black text-white flex items-center justify-center">
-                <FaIdCard />
-              </div>
-              <div>
-                <p className="font-semibold text-black">Open Sample Profile</p>
-                <p className="text-xs text-gray-600">Preview the student profile layout</p>
-              </div>
-            </div>
-
-            <Link
-              href="/admin/students/MIUSTD2022532"
-              className={`${buttonClass} inline-block mt-4`}
-            >
-              Open
-            </Link>
-          </div>
         </div>
       </div>
     </main>

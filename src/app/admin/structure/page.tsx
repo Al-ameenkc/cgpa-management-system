@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FaArrowLeft, FaPlus, FaTrash, FaChevronDown, FaCheck } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
 type Faculty = {
   id: string;
   name: string;
-  departments: string[];
+  departments: { id: string; name: string }[];
 };
 
 const buttonClass =
@@ -15,37 +16,6 @@ const buttonClass =
 
 const smallButtonClass =
   "px-3 py-1.5 rounded-lg bg-black text-white text-xs border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
-
-const STORAGE_KEY = "miu_structure_faculties_v1";
-
-const defaultFaculties: Faculty[] = [
-  {
-    id: "FAC-COMPUTING",
-    name: "Computing",
-    departments: ["Cyber Security", "Computer Science", "Software Engineering"],
-  },
-  {
-    id: "FAC-SCIENCE",
-    name: "Science",
-    departments: ["Biotechnology", "Physics with Electronics", "Industrial Chemistry"],
-  },
-  {
-    id: "FAC-MANAGEMENT",
-    name: "Management",
-    departments: [
-      "Accounting",
-      "Public Administration",
-      "Economics",
-      "Banking and Finance",
-      "Entrepreneurship",
-    ],
-  },
-  {
-    id: "FAC-LAW",
-    name: "Law",
-    departments: ["Law"],
-  },
-];
 
 function slugId(name: string) {
   return `FAC-${name
@@ -129,77 +99,105 @@ function CustomDropdown({
 export default function AdminStructurePage() {
   const [faculties, setFaculties] = useState<Faculty[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   const [newFacultyName, setNewFacultyName] = useState("");
   const [selectedFacultyName, setSelectedFacultyName] = useState<string>("");
   const [newDepartmentName, setNewDepartmentName] = useState("");
 
-  useEffect(() => {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved) as Faculty[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setFaculties(parsed);
-          setSelectedFacultyName(parsed[0]?.name ?? "");
-          return;
-        }
-      } catch {}
+  const loadStructure = async () => {
+    setLoading(true);
+    setError("");
+
+    const { data: facultyRows, error: facultyErr } = await supabase
+      .from("faculties")
+      .select("id, name")
+      .order("name", { ascending: true });
+
+    if (facultyErr) {
+      setError("Unable to load faculties from database.");
+      setLoading(false);
+      return;
     }
 
-    setFaculties(defaultFaculties);
-    setSelectedFacultyName(defaultFaculties[0].name);
+    const { data: deptRows, error: deptErr } = await supabase
+      .from("departments")
+      .select("id, name, faculty_id")
+      .order("name", { ascending: true });
+
+    if (deptErr) {
+      setError("Unable to load departments from database.");
+      setLoading(false);
+      return;
+    }
+
+    const deptMap = new Map<string, { id: string; name: string }[]>();
+    for (const d of deptRows ?? []) {
+      const list = deptMap.get(d.faculty_id) ?? [];
+      list.push({ id: d.id, name: d.name });
+      deptMap.set(d.faculty_id, list);
+    }
+
+    const next = (facultyRows ?? []).map((f) => ({
+      id: f.id,
+      name: f.name,
+      departments: deptMap.get(f.id) ?? [],
+    }));
+
+    setFaculties(next);
+    setSelectedFacultyName((prev) =>
+      prev && next.some((f) => f.name === prev) ? prev : next[0]?.name ?? ""
+    );
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    loadStructure();
   }, []);
-
-  useEffect(() => {
-    if (faculties.length > 0) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(faculties));
-    }
-  }, [faculties]);
 
   const facultyNames = useMemo(() => faculties.map((f) => f.name), [faculties]);
 
-  const addFaculty = () => {
+  const addFaculty = async () => {
     const name = newFacultyName.trim();
     if (!name) {
       alert("Please enter a faculty name.");
       return;
     }
 
-    const id = slugId(name);
+    const { error: insertErr } = await supabase
+      .from("faculties")
+      .insert({ code: slugId(name), name });
 
-    if (faculties.some((f) => f.id === id || f.name.toLowerCase() === name.toLowerCase())) {
-      alert("This faculty already exists.");
+    if (insertErr) {
+      alert(`Unable to add faculty: ${insertErr.message}`);
       return;
     }
 
-    const updated: Faculty[] = [...faculties, { id, name, departments: [] }];
-    setFaculties(updated);
     setNewFacultyName("");
+    await loadStructure();
     setSelectedFacultyName(name);
-    setExpanded((prev) => ({ ...prev, [id]: true }));
   };
 
-  const deleteFaculty = (id: string) => {
+  const deleteFaculty = async (id: string) => {
     const faculty = faculties.find((f) => f.id === id);
     if (!faculty) return;
 
     const ok = confirm(`Delete faculty "${faculty.name}"? This will also remove its departments.`);
     if (!ok) return;
-
-    const updated = faculties.filter((f) => f.id !== id);
-    setFaculties(updated);
-
-    if (selectedFacultyName === faculty.name) {
-      setSelectedFacultyName(updated[0]?.name ?? "");
+    const { error: delErr } = await supabase.from("faculties").delete().eq("id", id);
+    if (delErr) {
+      alert(`Unable to delete faculty: ${delErr.message}`);
+      return;
     }
+    await loadStructure();
   };
 
   const toggleExpand = (id: string) => {
     setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const addDepartment = () => {
+  const addDepartment = async () => {
     const dept = newDepartmentName.trim();
     if (!dept) {
       alert("Please enter a department name.");
@@ -210,46 +208,32 @@ export default function AdminStructurePage() {
       return;
     }
 
-    setFaculties((prev) =>
-      prev.map((f) => {
-        if (f.name !== selectedFacultyName) return f;
-
-        const exists = f.departments.some((d) => d.toLowerCase() === dept.toLowerCase());
-        if (exists) {
-          alert("This department already exists in the selected faculty.");
-          return f;
-        }
-
-        return { ...f, departments: [...f.departments, dept].sort() };
-      })
-    );
-
-    // expand selected faculty
     const selectedFaculty = faculties.find((f) => f.name === selectedFacultyName);
-    if (selectedFaculty) setExpanded((prev) => ({ ...prev, [selectedFaculty.id]: true }));
+    if (!selectedFaculty) return;
 
+    const { error: insertErr } = await supabase
+      .from("departments")
+      .insert({ faculty_id: selectedFaculty.id, name: dept });
+
+    if (insertErr) {
+      alert(`Unable to add department: ${insertErr.message}`);
+      return;
+    }
+
+    setExpanded((prev) => ({ ...prev, [selectedFaculty.id]: true }));
     setNewDepartmentName("");
+    await loadStructure();
   };
 
-  const deleteDepartment = (facultyId: string, deptName: string) => {
+  const deleteDepartment = async (deptId: string, deptName: string) => {
     const ok = confirm(`Delete department "${deptName}"?`);
     if (!ok) return;
-
-    setFaculties((prev) =>
-      prev.map((f) => {
-        if (f.id !== facultyId) return f;
-        return { ...f, departments: f.departments.filter((d) => d !== deptName) };
-      })
-    );
-  };
-
-  const resetToDefault = () => {
-    const ok = confirm("Reset structure to default MIU faculties and departments?");
-    if (!ok) return;
-    setFaculties(defaultFaculties);
-    setSelectedFacultyName(defaultFaculties[0].name);
-    setExpanded({});
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(defaultFaculties));
+    const { error: delErr } = await supabase.from("departments").delete().eq("id", deptId);
+    if (delErr) {
+      alert(`Unable to delete department: ${delErr.message}`);
+      return;
+    }
+    await loadStructure();
   };
 
   return (
@@ -279,6 +263,11 @@ export default function AdminStructurePage() {
         </div>
 
         {/* Actions row */}
+        {error && (
+          <div className="border border-red-200 bg-red-50 rounded-xl p-3 text-sm text-red-700">
+            {error}
+          </div>
+        )}
         <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
           {/* Add Faculty */}
           <div className="border border-gray-300 rounded-xl p-4 md:p-5">
@@ -335,12 +324,9 @@ export default function AdminStructurePage() {
           {/* Utilities */}
           <div className="border border-gray-300 rounded-xl p-4 md:p-5">
             <h2 className="text-lg font-semibold text-black">Utilities</h2>
-            <p className="text-xs text-gray-600 mt-1">Reset to default structure if needed</p>
+            <p className="text-xs text-gray-600 mt-1">Go back when you are done</p>
 
             <div className="mt-3 flex flex-wrap gap-3">
-              <button type="button" onClick={resetToDefault} className={buttonClass}>
-                Reset to Default
-              </button>
               <Link href="/admin/dashboard" className={buttonClass}>
                 Done
               </Link>
@@ -363,6 +349,11 @@ export default function AdminStructurePage() {
           </div>
 
           <div className="p-4 space-y-3">
+            {loading && (
+              <div className="border border-gray-300 rounded-xl p-6 text-center text-sm text-gray-600">
+                Loading structure...
+              </div>
+            )}
             {faculties.map((f) => {
               const isOpen = Boolean(expanded[f.id]);
               return (
@@ -397,13 +388,13 @@ export default function AdminStructurePage() {
                         <div className="flex flex-wrap gap-2">
                           {f.departments.map((d) => (
                             <div
-                              key={`${f.id}-${d}`}
+                              key={`${f.id}-${d.id}`}
                               className="flex items-center gap-2 border border-gray-300 bg-white rounded-lg px-3 py-2"
                             >
-                              <span className="text-sm text-gray-900">{d}</span>
+                              <span className="text-sm text-gray-900">{d.name}</span>
                               <button
                                 type="button"
-                                onClick={() => deleteDepartment(f.id, d)}
+                                onClick={() => deleteDepartment(d.id, d.name)}
                                 className={smallButtonClass}
                                 title="Delete department"
                               >
@@ -419,7 +410,7 @@ export default function AdminStructurePage() {
               );
             })}
 
-            {faculties.length === 0 && (
+            {!loading && faculties.length === 0 && (
               <div className="border border-gray-300 rounded-xl p-6 text-center text-sm text-gray-600">
                 No faculty added yet.
               </div>

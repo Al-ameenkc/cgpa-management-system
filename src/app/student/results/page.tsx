@@ -1,23 +1,41 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FaArrowLeft, FaChevronDown, FaCheck } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
+
+type SessionOption = {
+  id: string;
+  name: string;
+};
+
+type StudentProfile = {
+  id: string;
+  fullName: string;
+  matric: string;
+  faculty: string;
+  department: string;
+  level: string;
+};
 
 type ResultCourse = {
-  id: number;
+  id: string;
+  courseId: string;
   code: string;
   title: string;
   unit: number;
-  ca: number;
-  exam: number;
+  ca: number | null;
+  exam: number | null;
+  total: number | null;
 };
 
 type GradeRow = ResultCourse & {
-  total: number;
-  grade: string;
-  point: number;
-  qualityPoint: number;
+  grade: string | "Pending";
+  point: number | null;
+  qualityPoint: number | null;
+  resultUploaded: boolean;
 };
 
 function getGrade(total: number) {
@@ -94,51 +112,176 @@ function CustomDropdown({
   );
 }
 
-// Demo data (replace with backend later)
-const resultData: ResultCourse[] = [
-  { id: 1, code: "SEN402", title: "Software Engineering Economics", unit: 2, ca: 26, exam: 52 },
-  { id: 2, code: "SEN406", title: "Open Source Software Dev. & Application", unit: 2, ca: 22, exam: 41 },
-  { id: 3, code: "SEN408", title: "Distributed, Parallel & Cloud Computing", unit: 2, ca: 24, exam: 38 },
-  { id: 4, code: "SEN410", title: "Software Architecture and Design", unit: 2, ca: 18, exam: 34 },
-  { id: 5, code: "EEP412", title: "Business Creation and Growth", unit: 2, ca: 20, exam: 36 },
-  { id: 6, code: "SEN414", title: "Human Computer Interaction", unit: 2, ca: 25, exam: 40 },
-  { id: 7, code: "SEN422", title: "Special Topics in Software Engineering", unit: 2, ca: 19, exam: 33 },
-  { id: 8, code: "SEN416", title: "Game Design and Development", unit: 2, ca: 21, exam: 39 },
-  { id: 9, code: "SEN499", title: "Final Year Student Project", unit: 6, ca: 27, exam: 58 },
-];
-
 export default function StudentResultsPage() {
-  const [session, setSession] = useState("2025/2026");
+  const router = useRouter();
+  const [loading, setLoading] = useState(true);
+  const [loadingRows, setLoadingRows] = useState(true);
+  const [error, setError] = useState("");
+
+  const [student, setStudent] = useState<StudentProfile | null>(null);
+  const [sessionOptions, setSessionOptions] = useState<SessionOption[]>([]);
+  const [session, setSession] = useState("");
   const [semester, setSemester] = useState("2nd Semester");
+  const [resultCourses, setResultCourses] = useState<ResultCourse[]>([]);
+
+  const selectedSessionId = useMemo(
+    () => sessionOptions.find((s) => s.name === session)?.id ?? "",
+    [sessionOptions, session]
+  );
+
+  useEffect(() => {
+    const loadMeta = async () => {
+      setLoading(true);
+      setError("");
+      const rawProfile = localStorage.getItem("studentProfile");
+      if (!rawProfile) {
+        router.push("/student-login");
+        return;
+      }
+
+      let parsedProfile: { matric?: string } | null = null;
+      try {
+        parsedProfile = JSON.parse(rawProfile) as { matric?: string };
+      } catch {
+        router.push("/student-login");
+        return;
+      }
+
+      const { data: studentRow } = await supabase
+        .from("students")
+        .select("id, full_name, matric, level, faculties(name), departments(name)")
+        .ilike("matric", parsedProfile?.matric ?? "")
+        .maybeSingle();
+      if (!studentRow) {
+        setError("Unable to load your student profile.");
+        setLoading(false);
+        return;
+      }
+
+      setStudent({
+        id: studentRow.id,
+        fullName: studentRow.full_name,
+        matric: studentRow.matric,
+        level: studentRow.level,
+        faculty: (studentRow as { faculties: { name: string } | null }).faculties?.name ?? "",
+        department: (studentRow as { departments: { name: string } | null }).departments?.name ?? "",
+      });
+
+      const [{ data: sessions }, { data: settings }] = await Promise.all([
+        supabase.from("academic_sessions").select("id, name").order("name", { ascending: false }),
+        supabase
+          .from("system_settings")
+          .select("current_session_id, current_semester")
+          .eq("id", 1)
+          .maybeSingle(),
+      ]);
+
+      const mappedSessions: SessionOption[] = (sessions ?? []).map((s) => ({ id: s.id, name: s.name }));
+      setSessionOptions(mappedSessions);
+
+      const defaultSession =
+        mappedSessions.find((s) => s.id === settings?.current_session_id) ?? mappedSessions[0] ?? null;
+      if (defaultSession) setSession(defaultSession.name);
+      if (settings?.current_semester) setSemester(settings.current_semester);
+      setLoading(false);
+    };
+
+    loadMeta();
+  }, [router]);
+
+  useEffect(() => {
+    const loadRows = async () => {
+      if (!student?.id || !selectedSessionId || !semester) return;
+      setLoadingRows(true);
+
+      const { data: registrations } = await supabase
+        .from("course_registrations")
+        .select("id, course_id, courses(code, title, unit)")
+        .eq("student_id", student.id)
+        .eq("session_id", selectedSessionId)
+        .eq("semester", semester)
+        .order("created_at", { ascending: true });
+
+      const { data: resultRows } = await supabase
+        .from("course_result_rows")
+        .select("ca, exam, total, course_results!inner(course_id, session_id, semester)")
+        .eq("student_id", student.id)
+        .eq("course_results.session_id", selectedSessionId)
+        .eq("course_results.semester", semester)
+        .eq("course_results.status", "submitted");
+
+      const scoreByCourseId = new Map<string, { ca: number; exam: number; total: number }>();
+      for (const row of (resultRows ?? []) as Array<{
+        ca: number;
+        exam: number;
+        total: number;
+        course_results: { course_id: string };
+      }>) {
+        scoreByCourseId.set(row.course_results.course_id, {
+          ca: Number(row.ca ?? 0),
+          exam: Number(row.exam ?? 0),
+          total: Number(row.total ?? 0),
+        });
+      }
+
+      const mergedRows: ResultCourse[] = (registrations ?? []).map((row) => {
+        const score = scoreByCourseId.get(row.course_id);
+        const courseInfo = row.courses as { code: string; title: string; unit: number } | null;
+        return {
+          id: row.id,
+          courseId: row.course_id,
+          code: courseInfo?.code ?? "N/A",
+          title: courseInfo?.title ?? "Untitled Course",
+          unit: Number(courseInfo?.unit ?? 0),
+          ca: score?.ca ?? null,
+          exam: score?.exam ?? null,
+          total: score?.total ?? null,
+        };
+      });
+
+      setResultCourses(mergedRows);
+      setLoadingRows(false);
+    };
+
+    loadRows();
+  }, [student?.id, selectedSessionId, semester]);
 
   const gradedRows: GradeRow[] = useMemo(() => {
-    return resultData.map((course) => {
-      const total = course.ca + course.exam;
-      const { grade, point } = getGrade(total);
+    return resultCourses.map((course) => {
+      if (course.total === null) {
+        return {
+          ...course,
+          grade: "Pending",
+          point: null,
+          qualityPoint: null,
+          resultUploaded: false,
+        };
+      }
+      const { grade, point } = getGrade(course.total);
 
       return {
         ...course,
-        total,
         grade,
         point,
+        resultUploaded: true,
         qualityPoint: point * course.unit,
       };
     });
-  }, []);
+  }, [resultCourses]);
 
   const totals = useMemo(() => {
-    const totalUnits = gradedRows.reduce((sum, row) => sum + row.unit, 0);
-    const totalQualityPoints = gradedRows.reduce((sum, row) => sum + row.qualityPoint, 0);
-    const gpa = totalUnits > 0 ? totalQualityPoints / totalUnits : 0;
-
-    // Demo CGPA (replace with cumulative backend data later)
-    const cgpa = 4.85;
+    const uploadedRows = gradedRows.filter((r) => r.resultUploaded);
+    const totalRegisteredUnits = gradedRows.reduce((sum, row) => sum + row.unit, 0);
+    const totalUnitsWithResults = uploadedRows.reduce((sum, row) => sum + row.unit, 0);
+    const totalQualityPoints = uploadedRows.reduce((sum, row) => sum + Number(row.qualityPoint ?? 0), 0);
+    const gpa = totalUnitsWithResults > 0 ? totalQualityPoints / totalUnitsWithResults : 0;
 
     return {
-      totalUnits,
+      totalRegisteredUnits,
+      totalUnitsWithResults,
       totalQualityPoints,
       gpa,
-      cgpa,
+      uploadedCourses: uploadedRows.length,
     };
   }, [gradedRows]);
 
@@ -153,9 +296,7 @@ export default function StudentResultsPage() {
               <h1 className="text-2xl md:text-3xl font-bold text-white mt-1">
                 Semester Results
               </h1>
-              <p className="text-sm text-gray-200 mt-2">
-                View your result table, GPA, CGPA, and printable semester result.
-              </p>
+              <p className="text-sm text-gray-200 mt-2">View registered courses and uploaded results.</p>
             </div>
 
             <Link
@@ -172,19 +313,19 @@ export default function StudentResultsPage() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="border border-gray-300 rounded-xl p-4">
             <p className="text-xs text-gray-500">Student</p>
-            <p className="text-sm font-semibold text-black mt-1">Al Ameen Mustapha</p>
-            <p className="text-xs text-gray-600 mt-1">MIUSTD2022532</p>
+            <p className="text-sm font-semibold text-black mt-1">{student?.fullName ?? "—"}</p>
+            <p className="text-xs text-gray-600 mt-1">{student?.matric ?? "—"}</p>
           </div>
 
           <div className="border border-gray-300 rounded-xl p-4">
             <p className="text-xs text-gray-500">Department</p>
-            <p className="text-sm font-semibold text-black mt-1">Software Engineering</p>
-            <p className="text-xs text-gray-600 mt-1">400 Level</p>
+            <p className="text-sm font-semibold text-black mt-1">{student?.department ?? "—"}</p>
+            <p className="text-xs text-gray-600 mt-1">{student?.level ?? "—"} Level</p>
           </div>
 
           <div className="border border-gray-300 rounded-xl p-4">
             <p className="text-xs text-gray-500">Faculty</p>
-            <p className="text-sm font-semibold text-black mt-1">Computing</p>
+            <p className="text-sm font-semibold text-black mt-1">{student?.faculty ?? "—"}</p>
             <p className="text-xs text-gray-600 mt-1">MIU</p>
           </div>
         </div>
@@ -198,13 +339,13 @@ export default function StudentResultsPage() {
               label="Session"
               value={session}
               onChange={setSession}
-              options={["2025/2026", "2024/2025", "2023/2024"]}
+              options={sessionOptions.map((s) => s.name)}
             />
             <CustomDropdown
               label="Semester"
               value={semester}
               onChange={setSemester}
-              options={["2nd Semester", "1st Semester"]}
+              options={["1st Semester", "2nd Semester", "Summer"]}
             />
           </div>
         </div>
@@ -212,8 +353,13 @@ export default function StudentResultsPage() {
         {/* Summary cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="border border-gray-300 rounded-xl p-4">
-            <p className="text-xs text-gray-500">Total Units</p>
-            <p className="text-xl font-bold text-black mt-1">{totals.totalUnits}</p>
+            <p className="text-xs text-gray-500">Registered Units</p>
+            <p className="text-xl font-bold text-black mt-1">{totals.totalRegisteredUnits}</p>
+          </div>
+
+          <div className="border border-gray-300 rounded-xl p-4">
+            <p className="text-xs text-gray-500">Uploaded Courses</p>
+            <p className="text-xl font-bold text-black mt-1">{totals.uploadedCourses}</p>
           </div>
 
           <div className="border border-gray-300 rounded-xl p-4">
@@ -224,11 +370,6 @@ export default function StudentResultsPage() {
           <div className="border border-gray-300 rounded-xl p-4">
             <p className="text-xs text-gray-500">Semester GPA</p>
             <p className="text-xl font-bold text-black mt-1">{totals.gpa.toFixed(2)}</p>
-          </div>
-
-          <div className="border border-gray-300 rounded-xl p-4">
-            <p className="text-xs text-gray-500">CGPA</p>
-            <p className="text-xl font-bold text-black mt-1">{totals.cgpa.toFixed(2)}</p>
           </div>
         </div>
 
@@ -268,23 +409,29 @@ export default function StudentResultsPage() {
                 </tr>
               </thead>
               <tbody>
-                {gradedRows.map((row, index) => (
+                {loading || loadingRows ? (
+                  <tr className="border-t border-gray-200">
+                    <td colSpan={10} className="px-4 py-10 text-sm text-center text-gray-700">
+                      Loading your registered courses and results...
+                    </td>
+                  </tr>
+                ) : gradedRows.map((row, index) => (
                   <tr key={row.id} className="border-t border-gray-200">
                     <td className="px-4 py-3 text-sm text-gray-900">{index + 1}</td>
                     <td className="px-4 py-3 text-sm font-medium text-gray-900">{row.code}</td>
                     <td className="px-4 py-3 text-sm text-gray-900">{row.title}</td>
                     <td className="px-4 py-3 text-sm text-center text-gray-900">{row.unit}</td>
-                    <td className="px-4 py-3 text-sm text-center text-gray-900">{row.ca}</td>
-                    <td className="px-4 py-3 text-sm text-center text-gray-900">{row.exam}</td>
+                    <td className="px-4 py-3 text-sm text-center text-gray-900">{row.ca ?? "Pending"}</td>
+                    <td className="px-4 py-3 text-sm text-center text-gray-900">{row.exam ?? "Pending"}</td>
                     <td className="px-4 py-3 text-sm text-center font-medium text-gray-900">
-                      {row.total}
+                      {row.total ?? "Pending"}
                     </td>
                     <td className="px-4 py-3 text-sm text-center font-medium text-gray-900">
                       {row.grade}
                     </td>
-                    <td className="px-4 py-3 text-sm text-center text-gray-900">{row.point}</td>
+                    <td className="px-4 py-3 text-sm text-center text-gray-900">{row.point ?? "—"}</td>
                     <td className="px-4 py-3 text-sm text-center text-gray-900">
-                      {row.qualityPoint}
+                      {row.qualityPoint ?? "—"}
                     </td>
                   </tr>
                 ))}
@@ -294,7 +441,7 @@ export default function StudentResultsPage() {
                     Totals
                   </td>
                   <td className="px-4 py-3 text-sm text-center font-semibold text-gray-900">
-                    {totals.totalUnits}
+                    {totals.totalUnitsWithResults}
                   </td>
                   <td className="px-4 py-3 text-sm text-center text-gray-900">—</td>
                   <td className="px-4 py-3 text-sm text-center text-gray-900">—</td>
@@ -305,10 +452,19 @@ export default function StudentResultsPage() {
                     {totals.totalQualityPoints}
                   </td>
                 </tr>
+                {!loading && !loadingRows && gradedRows.length === 0 && (
+                  <tr className="border-t border-gray-200">
+                    <td colSpan={10} className="px-4 py-10 text-center text-sm text-gray-700">
+                      No registered courses found for this session and semester.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </div>
+
+        {error && <div className="border border-red-200 bg-red-50 rounded-xl p-4 text-sm text-red-700">{error}</div>}
 
         {/* Bottom navigation */}
         <div className="flex flex-wrap gap-3">

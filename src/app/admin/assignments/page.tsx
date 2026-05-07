@@ -3,8 +3,11 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FaArrowLeft, FaCheck, FaChevronDown, FaTrash } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
-type Faculty = { id: string; name: string; departments: string[] };
+type Faculty = { id: string; name: string; departments: { id: string; name: string }[] };
+type Student = { id: string; faculty: string; department: string; level: string };
+type AcademicSession = { id: string; name: string };
 
 type Course = {
   id: string;
@@ -21,10 +24,10 @@ type Lecturer = {
   id: string;
   name: string;
   username: string;
-  password: string;
   faculty: string;
   department: string;
-  createdAt: string;
+  facultyId: string;
+  departmentId: string;
 };
 
 type GroupAssignment = {
@@ -42,35 +45,19 @@ type LecturerAssignment = {
   id: string;
   lecturerUsername: string;
   lecturerName: string;
+  lecturerFaculty: string;
+  lecturerDepartment: string;
   courseIds: string[];
   session: string;
   semester: string;
   createdAt: string;
 };
 
-const STRUCTURE_KEY = "miu_structure_faculties_v1";
-const COURSES_KEY = "miu_courses_v1";
-const LECTURERS_KEY = "miu_lecturers_v1";
-
-const GROUP_ASSIGN_KEY = "miu_group_assignments_v1";
-const LECTURER_ASSIGN_KEY = "miu_lecturer_assignments_v1";
-
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
 
 const dangerBtn =
   "px-3 py-2 rounded-lg bg-black text-white text-xs border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
-
-function safeReadJSON<T>(key: string, fallback: T): T {
-  const raw = localStorage.getItem(key);
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 function CustomDropdown({
   label,
@@ -161,13 +148,16 @@ function buildLecturerAssignmentId(username: string, semester: string, session: 
 
 export default function AdminAssignmentsPage() {
   const [structure, setStructure] = useState<Faculty[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [lecturers, setLecturers] = useState<Lecturer[]>([]);
+  const [sessions, setSessions] = useState<AcademicSession[]>([]);
+  const [loading, setLoading] = useState(true);
 
   const [groupAssignments, setGroupAssignments] = useState<GroupAssignment[]>([]);
   const [lecturerAssignments, setLecturerAssignments] = useState<LecturerAssignment[]>([]);
 
-  const [session, setSession] = useState("2025/2026");
+  const [session, setSession] = useState("");
   const [semester, setSemester] = useState("2nd Semester");
 
   // group selection
@@ -182,34 +172,118 @@ export default function AdminAssignmentsPage() {
 
   const [tab, setTab] = useState<"group" | "lecturer">("group");
 
-  const load = () => {
-    const s = safeReadJSON<Faculty[]>(STRUCTURE_KEY, []);
-    setStructure(Array.isArray(s) ? s : []);
+  const load = async () => {
+    setLoading(true);
+    const [
+      { data: facultyRows },
+      { data: deptRows },
+      { data: studentRows },
+      { data: courseRows },
+      { data: lecturerRows },
+      { data: sessionRows },
+      { data: groupRows },
+      { data: lecturerAssignmentRows },
+    ] = await Promise.all([
+      supabase.from("faculties").select("id, name").order("name", { ascending: true }),
+      supabase.from("departments").select("id, name, faculty_id").order("name", { ascending: true }),
+      supabase.from("students").select("id, level, faculties(name), departments(name)"),
+      supabase.from("courses").select("id, code, title, unit, level, semester, faculties(name), departments(name)"),
+      supabase.from("lecturers").select("id, username, full_name, faculty_id, department_id, faculties(name), departments(name)"),
+      supabase.from("academic_sessions").select("id, name").order("name", { ascending: false }),
+      supabase
+        .from("group_course_assignments")
+        .select("id, level, semester, created_at, faculties(name), departments(name), academic_sessions(name), group_assignment_courses(course_id)")
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("lecturer_course_assignments")
+        .select("id, semester, created_at, lecturers(username, full_name, faculties(name), departments(name)), academic_sessions(name), lecturer_assignment_courses(course_id)")
+        .order("created_at", { ascending: false }),
+    ]);
 
-    const c = safeReadJSON<Course[]>(COURSES_KEY, []);
-    setCourses(Array.isArray(c) ? c : []);
+    const deptMap = new Map<string, { id: string; name: string }[]>();
+    for (const d of deptRows ?? []) {
+      const list = deptMap.get(d.faculty_id) ?? [];
+      list.push({ id: d.id, name: d.name });
+      deptMap.set(d.faculty_id, list);
+    }
+    const facs: Faculty[] = (facultyRows ?? []).map((f) => ({
+      id: f.id,
+      name: f.name,
+      departments: deptMap.get(f.id) ?? [],
+    }));
+    setStructure(facs);
 
-    const l = safeReadJSON<Lecturer[]>(LECTURERS_KEY, []);
-    setLecturers(Array.isArray(l) ? l : []);
+    const mappedStudents: Student[] = (studentRows ?? []).map((s: any) => ({
+      id: s.id,
+      level: s.level,
+      faculty: s.faculties?.name ?? "",
+      department: s.departments?.name ?? "",
+    }));
+    setStudents(mappedStudents);
 
-    const ga = safeReadJSON<GroupAssignment[]>(GROUP_ASSIGN_KEY, []);
-    setGroupAssignments(Array.isArray(ga) ? ga : []);
+    const mappedCourses: Course[] = (courseRows ?? []).map((c: any) => ({
+      id: c.id,
+      code: c.code,
+      title: c.title,
+      unit: c.unit,
+      level: c.level,
+      semester: c.semester,
+      faculty: c.faculties?.name ?? "",
+      department: c.departments?.name ?? "",
+    }));
+    setCourses(mappedCourses);
 
-    const la = safeReadJSON<LecturerAssignment[]>(LECTURER_ASSIGN_KEY, []);
-    setLecturerAssignments(Array.isArray(la) ? la : []);
+    const mappedLecturers: Lecturer[] = (lecturerRows ?? []).map((l: any) => ({
+      id: l.id,
+      name: l.full_name,
+      username: l.username,
+      faculty: l.faculties?.name ?? "",
+      department: l.departments?.name ?? "",
+      facultyId: l.faculty_id,
+      departmentId: l.department_id,
+    }));
+    setLecturers(mappedLecturers);
+
+    const mappedSessions: AcademicSession[] = (sessionRows ?? []).map((s) => ({ id: s.id, name: s.name }));
+    setSessions(mappedSessions);
+    if (!session && mappedSessions.length) setSession(mappedSessions[0].name);
+
+    const mappedGroupAssignments: GroupAssignment[] = (groupRows ?? []).map((g: any) => ({
+      id: g.id,
+      faculty: g.faculties?.name ?? "",
+      department: g.departments?.name ?? "",
+      level: g.level,
+      semester: g.semester,
+      session: g.academic_sessions?.name ?? "",
+      courseIds: (g.group_assignment_courses ?? []).map((x: any) => x.course_id),
+      createdAt: g.created_at,
+    }));
+    setGroupAssignments(mappedGroupAssignments);
+
+    const mappedLecturerAssignments: LecturerAssignment[] = (lecturerAssignmentRows ?? []).map((a: any) => ({
+      id: a.id,
+      lecturerUsername: a.lecturers?.username ?? "",
+      lecturerName: a.lecturers?.full_name ?? "",
+      lecturerFaculty: a.lecturers?.faculties?.name ?? "",
+      lecturerDepartment: a.lecturers?.departments?.name ?? "",
+      session: a.academic_sessions?.name ?? "",
+      semester: a.semester,
+      courseIds: (a.lecturer_assignment_courses ?? []).map((x: any) => x.course_id),
+      createdAt: a.created_at,
+    }));
+    setLecturerAssignments(mappedLecturerAssignments);
+    setLoading(false);
   };
 
   useEffect(() => {
     load();
-    const onFocus = () => load();
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // init faculty/department/lecturer defaults when data arrives
   useEffect(() => {
     if (!faculty && structure.length) setFaculty(structure[0]?.name ?? "");
-    if (!department && structure.length) setDepartment(structure[0]?.departments?.[0] ?? "");
+    if (!department && structure.length) setDepartment(structure[0]?.departments?.[0]?.name ?? "");
     if (!selectedLecturer && lecturers.length) setSelectedLecturer(lecturers[0]?.username ?? "");
   }, [structure, lecturers, faculty, department, selectedLecturer]);
 
@@ -217,16 +291,29 @@ export default function AdminAssignmentsPage() {
 
   const departmentOptions = useMemo(() => {
     const fac = structure.find((f) => f.name === faculty);
-    return fac?.departments ?? [];
+    return (fac?.departments ?? []).map((d) => d.name);
   }, [structure, faculty]);
 
   useEffect(() => {
     if (!departmentOptions.includes(department)) setDepartment(departmentOptions[0] ?? "");
   }, [departmentOptions, department]);
 
-  const levelOptions = useMemo(() => ["100", "200", "300", "400"], []);
-  const semesterOptions = useMemo(() => ["1st Semester", "2nd Semester"], []);
-  const sessionOptions = useMemo(() => ["2025/2026", "2024/2025", "2023/2024"], []);
+  const levelOptions = useMemo(() => {
+    const scoped = students
+      .filter((s) =>
+        faculty && department
+          ? s.faculty === faculty && s.department === department
+          : true
+      )
+      .map((s) => s.level);
+    return Array.from(new Set(scoped)).sort();
+  }, [students, faculty, department]);
+  const semesterOptions = useMemo(() => ["1st Semester", "2nd Semester", "Summer"], []);
+  const sessionOptions = useMemo(() => sessions.map((s) => s.name), [sessions]);
+
+  useEffect(() => {
+    if (!session && sessionOptions.length) setSession(sessionOptions[0]);
+  }, [session, sessionOptions]);
 
   // GROUP: courses for selected group
   const groupCourses = useMemo(() => {
@@ -255,41 +342,72 @@ export default function AdminAssignmentsPage() {
     );
   };
 
-  const saveGroupAssignment = () => {
+  const saveGroupAssignment = async () => {
     if (!faculty || !department || !level || !semester || !session) {
       alert("Please select faculty, department, level, semester and session.");
       return;
     }
 
-    const id = buildGroupAssignmentId(faculty, department, level, semester, session);
-    const record: GroupAssignment = {
-      id,
-      faculty,
-      department,
-      level,
-      semester,
-      session,
-      courseIds: selectedGroupCourseIds,
-      createdAt: new Date().toISOString(),
-    };
+    const selectedFaculty = structure.find((x) => x.name === faculty);
+    const selectedDepartment = selectedFaculty?.departments.find((x) => x.name === department);
+    const selectedSession = sessions.find((x) => x.name === session);
+    if (!selectedFaculty || !selectedDepartment || !selectedSession) {
+      alert("Invalid faculty, department, or session.");
+      return;
+    }
 
-    const next = (() => {
-      const exists = groupAssignments.some((x) => x.id === id);
-      if (exists) return groupAssignments.map((x) => (x.id === id ? record : x));
-      return [record, ...groupAssignments];
-    })();
+    const { data: assignmentRow, error: upsertErr } = await supabase
+      .from("group_course_assignments")
+      .upsert(
+        {
+          faculty_id: selectedFaculty.id,
+          department_id: selectedDepartment.id,
+          level,
+          session_id: selectedSession.id,
+          semester,
+        },
+        { onConflict: "faculty_id,department_id,level,session_id,semester" }
+      )
+      .select("id")
+      .single();
 
-    setGroupAssignments(next);
-    localStorage.setItem(GROUP_ASSIGN_KEY, JSON.stringify(next));
+    if (upsertErr || !assignmentRow) {
+      alert(`Unable to save group assignment: ${upsertErr?.message ?? "Unknown error"}`);
+      return;
+    }
+
+    const assignmentId = assignmentRow.id;
+    const { error: clearErr } = await supabase
+      .from("group_assignment_courses")
+      .delete()
+      .eq("assignment_id", assignmentId);
+    if (clearErr) {
+      alert(`Unable to update selected courses: ${clearErr.message}`);
+      return;
+    }
+
+    if (selectedGroupCourseIds.length) {
+      const { error: insertCoursesErr } = await supabase.from("group_assignment_courses").insert(
+        selectedGroupCourseIds.map((courseId) => ({ assignment_id: assignmentId, course_id: courseId }))
+      );
+      if (insertCoursesErr) {
+        alert(`Unable to save selected courses: ${insertCoursesErr.message}`);
+        return;
+      }
+    }
+    await load();
     alert("Group assignment saved.");
   };
 
-  const deleteGroupAssignment = (id: string) => {
+  const deleteGroupAssignment = async (id: string) => {
     const ok = confirm("Delete this group assignment?");
     if (!ok) return;
-    const next = groupAssignments.filter((x) => x.id !== id);
-    setGroupAssignments(next);
-    localStorage.setItem(GROUP_ASSIGN_KEY, JSON.stringify(next));
+    const { error: delErr } = await supabase.from("group_course_assignments").delete().eq("id", id);
+    if (delErr) {
+      alert(`Unable to delete assignment: ${delErr.message}`);
+      return;
+    }
+    await load();
   };
 
   // LECTURER
@@ -303,10 +421,12 @@ export default function AdminAssignmentsPage() {
   }, [lecturers, selectedLecturer]);
 
   const lecturerCoursePool = useMemo(() => {
+    const fac = selectedLecturerRecord?.faculty;
+    const dep = selectedLecturerRecord?.department;
     return courses
-      .filter((c) => c.semester === semester)
+      .filter((c) => c.semester === semester && (!fac || c.faculty === fac) && (!dep || c.department === dep))
       .sort((a, b) => a.code.localeCompare(b.code));
-  }, [courses, semester]);
+  }, [courses, semester, selectedLecturerRecord]);
 
   useEffect(() => {
     if (!selectedLecturer || !semester || !session) return;
@@ -321,40 +441,68 @@ export default function AdminAssignmentsPage() {
     );
   };
 
-  const saveLecturerAssignment = () => {
+  const saveLecturerAssignment = async () => {
     if (!selectedLecturerRecord) {
       alert("Please select a lecturer.");
       return;
     }
 
-    const id = buildLecturerAssignmentId(selectedLecturerRecord.username, semester, session);
-    const record: LecturerAssignment = {
-      id,
-      lecturerUsername: selectedLecturerRecord.username,
-      lecturerName: selectedLecturerRecord.name,
-      courseIds: selectedLecturerCourseIds,
-      semester,
-      session,
-      createdAt: new Date().toISOString(),
-    };
+    const selectedSession = sessions.find((x) => x.name === session);
+    if (!selectedSession) {
+      alert("Please select a valid academic session.");
+      return;
+    }
 
-    const next = (() => {
-      const exists = lecturerAssignments.some((x) => x.id === id);
-      if (exists) return lecturerAssignments.map((x) => (x.id === id ? record : x));
-      return [record, ...lecturerAssignments];
-    })();
+    const { data: assignmentRow, error: upsertErr } = await supabase
+      .from("lecturer_course_assignments")
+      .upsert(
+        {
+          lecturer_id: selectedLecturerRecord.id,
+          session_id: selectedSession.id,
+          semester,
+        },
+        { onConflict: "lecturer_id,session_id,semester" }
+      )
+      .select("id")
+      .single();
 
-    setLecturerAssignments(next);
-    localStorage.setItem(LECTURER_ASSIGN_KEY, JSON.stringify(next));
+    if (upsertErr || !assignmentRow) {
+      alert(`Unable to save lecturer assignment: ${upsertErr?.message ?? "Unknown error"}`);
+      return;
+    }
+
+    const assignmentId = assignmentRow.id;
+    const { error: clearErr } = await supabase
+      .from("lecturer_assignment_courses")
+      .delete()
+      .eq("assignment_id", assignmentId);
+    if (clearErr) {
+      alert(`Unable to update selected courses: ${clearErr.message}`);
+      return;
+    }
+
+    if (selectedLecturerCourseIds.length) {
+      const { error: insertCoursesErr } = await supabase.from("lecturer_assignment_courses").insert(
+        selectedLecturerCourseIds.map((courseId) => ({ assignment_id: assignmentId, course_id: courseId }))
+      );
+      if (insertCoursesErr) {
+        alert(`Unable to save selected courses: ${insertCoursesErr.message}`);
+        return;
+      }
+    }
+    await load();
     alert("Lecturer assignment saved.");
   };
 
-  const deleteLecturerAssignment = (id: string) => {
+  const deleteLecturerAssignment = async (id: string) => {
     const ok = confirm("Delete this lecturer assignment?");
     if (!ok) return;
-    const next = lecturerAssignments.filter((x) => x.id !== id);
-    setLecturerAssignments(next);
-    localStorage.setItem(LECTURER_ASSIGN_KEY, JSON.stringify(next));
+    const { error: delErr } = await supabase.from("lecturer_course_assignments").delete().eq("id", id);
+    if (delErr) {
+      alert(`Unable to delete lecturer assignment: ${delErr.message}`);
+      return;
+    }
+    await load();
   };
 
   return (
@@ -422,11 +570,10 @@ export default function AdminAssignmentsPage() {
             <div className="border border-gray-300 rounded-2xl p-4 md:p-6">
               <h2 className="text-lg font-semibold text-black">Select Student Group</h2>
 
-              <div className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
                 <CustomDropdown label="Faculty" value={faculty} options={facultyOptions} onChange={setFaculty} />
                 <CustomDropdown label="Department" value={department} options={departmentOptions} onChange={setDepartment} />
-                <CustomDropdown label="Level" value={level} options={levelOptions} onChange={setLevel} />
-                <CustomDropdown label="Semester" value={semester} options={semesterOptions} onChange={setSemester} />
+                <CustomDropdown label="Level" value={level} options={levelOptions.length ? levelOptions : ["100", "200", "300", "400"]} onChange={setLevel} />
               </div>
             </div>
 
@@ -538,8 +685,14 @@ export default function AdminAssignmentsPage() {
                   {" "}• {faculty} • {department} • {level} • {semester} • {session}
                 </div>
 
-                <button type="button" onClick={saveGroupAssignment} className={buttonClass}>
-                  Save Group Assignment
+                <button
+                  type="button"
+                  onClick={saveGroupAssignment}
+                  className={`${buttonClass} ${!session ? "opacity-60 cursor-not-allowed" : ""}`}
+                  disabled={!session}
+                  title={!session ? "Select session first" : "Save group assignment"}
+                >
+                  {session ? "Save Group Assignment" : "Select Session to Save"}
                 </button>
               </div>
             </div>
@@ -647,6 +800,8 @@ export default function AdminAssignmentsPage() {
                     <tr className="text-left text-sm text-black">
                       <th className="px-4 py-3 font-semibold">Lecturer</th>
                       <th className="px-4 py-3 font-semibold">Username</th>
+                      <th className="px-4 py-3 font-semibold">Faculty</th>
+                      <th className="px-4 py-3 font-semibold">Department</th>
                       <th className="px-4 py-3 font-semibold">Session</th>
                       <th className="px-4 py-3 font-semibold">Semester</th>
                       <th className="px-4 py-3 font-semibold text-center">Courses</th>
@@ -658,6 +813,8 @@ export default function AdminAssignmentsPage() {
                       <tr key={a.id} className="border-t border-gray-200">
                         <td className="px-4 py-3 text-sm text-gray-900">{a.lecturerName}</td>
                         <td className="px-4 py-3 text-sm font-medium text-gray-900">{a.lecturerUsername}</td>
+                        <td className="px-4 py-3 text-sm text-gray-900">{a.lecturerFaculty}</td>
+                        <td className="px-4 py-3 text-sm text-gray-900">{a.lecturerDepartment}</td>
                         <td className="px-4 py-3 text-sm text-gray-900">{a.session}</td>
                         <td className="px-4 py-3 text-sm text-gray-900">{a.semester}</td>
                         <td className="px-4 py-3 text-sm text-center text-gray-900">{a.courseIds.length}</td>
@@ -674,7 +831,7 @@ export default function AdminAssignmentsPage() {
 
                     {lecturerAssignments.length === 0 && (
                       <tr className="border-t border-gray-200">
-                        <td colSpan={6} className="px-4 py-10 text-center text-sm text-gray-600">
+                        <td colSpan={8} className="px-4 py-10 text-center text-sm text-gray-600">
                           No lecturer assignments yet.
                         </td>
                       </tr>

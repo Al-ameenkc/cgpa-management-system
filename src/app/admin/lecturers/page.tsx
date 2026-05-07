@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FaArrowLeft, FaPlus, FaTrash, FaChevronDown, FaCheck, FaEye, FaEyeSlash } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
-type Faculty = { id: string; name: string; departments: string[] };
+type Faculty = { id: string; name: string; departments: { id: string; name: string }[] };
 
 type Lecturer = {
   id: string;
@@ -16,26 +17,8 @@ type Lecturer = {
   createdAt: string;
 };
 
-const STRUCTURE_KEY = "miu_structure_faculties_v1";
-const LECTURERS_KEY = "miu_lecturers_v1";
-
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
-
-function makeLecturerId(username: string) {
-  return `LECT_${username.trim().toUpperCase()}`;
-}
-
-function safeReadJSON<T>(key: string, fallback: T): T {
-  const raw = localStorage.getItem(key);
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 function CustomDropdown({
   label,
@@ -125,16 +108,47 @@ export default function AdminLecturersPage() {
   // row password visibility
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
 
-  const load = () => {
-    const s = safeReadJSON<Faculty[]>(STRUCTURE_KEY, []);
-    if (Array.isArray(s)) {
-      setStructure(s);
-      if (!faculty) setFaculty(s[0]?.name ?? "");
-      if (!department) setDepartment(s[0]?.departments?.[0] ?? "");
+  const load = async () => {
+    const { data: facultyRows } = await supabase
+      .from("faculties")
+      .select("id, name")
+      .order("name", { ascending: true });
+    const { data: deptRows } = await supabase
+      .from("departments")
+      .select("id, name, faculty_id")
+      .order("name", { ascending: true });
+
+    const deptMap = new Map<string, { id: string; name: string }[]>();
+    for (const d of deptRows ?? []) {
+      const list = deptMap.get(d.faculty_id) ?? [];
+      list.push({ id: d.id, name: d.name });
+      deptMap.set(d.faculty_id, list);
     }
 
-    const l = safeReadJSON<Lecturer[]>(LECTURERS_KEY, []);
-    setLecturers(Array.isArray(l) ? l : []);
+    const s: Faculty[] = (facultyRows ?? []).map((f) => ({
+      id: f.id,
+      name: f.name,
+      departments: deptMap.get(f.id) ?? [],
+    }));
+    setStructure(s);
+    if (!faculty) setFaculty(s[0]?.name ?? "");
+    if (!department) setDepartment(s[0]?.departments?.[0]?.name ?? "");
+
+    const { data: lecturerRows } = await supabase
+      .from("lecturers")
+      .select("id, full_name, username, password_hash, created_at, faculties(name), departments(name)")
+      .order("created_at", { ascending: false });
+
+    const mapped: Lecturer[] = (lecturerRows ?? []).map((l: any) => ({
+      id: l.id,
+      name: l.full_name,
+      username: l.username,
+      password: l.password_hash ?? "",
+      faculty: l.faculties?.name ?? "",
+      department: l.departments?.name ?? "",
+      createdAt: l.created_at,
+    }));
+    setLecturers(mapped);
   };
 
   useEffect(() => {
@@ -149,7 +163,7 @@ export default function AdminLecturersPage() {
 
   const departmentOptions = useMemo(() => {
     const fac = structure.find((f) => f.name === faculty);
-    return fac?.departments ?? [];
+    return (fac?.departments ?? []).map((d) => d.name);
   }, [structure, faculty]);
 
   useEffect(() => {
@@ -171,9 +185,9 @@ export default function AdminLecturersPage() {
     });
   }, [lecturers, query]);
 
-  const saveLecturer = () => {
+  const saveLecturer = async () => {
     const n = name.trim();
-    const u = username.trim().toUpperCase();
+    const u = username.trim();
     const p = password;
     const f = faculty.trim();
     const d = department.trim();
@@ -184,45 +198,41 @@ export default function AdminLecturersPage() {
     if (!f) return alert("Please select Faculty.");
     if (!d) return alert("Please select Department.");
 
-    const existing = safeReadJSON<Lecturer[]>(LECTURERS_KEY, []);
-    const list = Array.isArray(existing) ? existing : [];
-
-    if (list.some((x) => x.username.toUpperCase() === u)) {
-      return alert("A lecturer with this username already exists.");
+    const selectedFaculty = structure.find((x) => x.name === f);
+    const selectedDepartment = selectedFaculty?.departments.find((x) => x.name === d);
+    if (!selectedFaculty || !selectedDepartment) {
+      return alert("Selected faculty/department is invalid.");
     }
 
-    const newLecturer: Lecturer = {
-      id: makeLecturerId(u),
-      name: n,
+    const { error: insertErr } = await supabase.from("lecturers").insert({
+      full_name: n,
       username: u,
-      password: p,
-      faculty: f,
-      department: d,
-      createdAt: new Date().toISOString(),
-    };
-
-    const next = [newLecturer, ...list];
-    localStorage.setItem(LECTURERS_KEY, JSON.stringify(next));
-    setLecturers(next);
+      password_hash: p,
+      faculty_id: selectedFaculty.id,
+      department_id: selectedDepartment.id,
+    });
+    if (insertErr) {
+      return alert(`Unable to save lecturer: ${insertErr.message}`);
+    }
 
     setName("");
     setUsername("");
     setPassword("");
     setShowCreatePassword(false);
-
-    alert("Lecturer saved successfully.");
+    await load();
   };
 
-  const deleteLecturer = (id: string) => {
+  const deleteLecturer = async (id: string) => {
     const lec = lecturers.find((l) => l.id === id);
     if (!lec) return;
 
     const ok = confirm(`Delete lecturer "${lec.name}" (${lec.username})?`);
     if (!ok) return;
-
-    const next = lecturers.filter((l) => l.id !== id);
-    localStorage.setItem(LECTURERS_KEY, JSON.stringify(next));
-    setLecturers(next);
+    const { error: delErr } = await supabase.from("lecturers").delete().eq("id", id);
+    if (delErr) {
+      return alert(`Unable to delete lecturer: ${delErr.message}`);
+    }
+    await load();
   };
 
   const toggleRowPassword = (id: string) => {
@@ -275,7 +285,7 @@ export default function AdminLecturersPage() {
                 placeholder="e.g. LECT001"
                 className="w-full rounded-xl border border-gray-300 px-3 py-3 text-black outline-none focus:border-black"
               />
-              <p className="text-xs text-gray-500 mt-1">Saved in uppercase.</p>
+              <p className="text-xs text-gray-500 mt-1">Saved exactly as entered.</p>
             </div>
 
             <div>

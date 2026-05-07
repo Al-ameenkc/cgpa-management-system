@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   FaBookOpen,
   FaChalkboardTeacher,
@@ -9,10 +9,12 @@ import {
   FaSitemap,
   FaTasks,
   FaUserShield,
+  FaBell,
 } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
 type AdminSession = {
-  username: string;
+  username?: string;
   name: string;
   role: string;
 };
@@ -22,6 +24,15 @@ const buttonClass =
 
 export default function AdminDashboardPage() {
   const [session, setSession] = useState<AdminSession | null>(null);
+  const [stats, setStats] = useState({
+    students: 0,
+    lecturers: 0,
+    courses: 0,
+    departments: 0,
+  });
+  const [loadingStats, setLoadingStats] = useState(true);
+  const [statsError, setStatsError] = useState("");
+  const [pendingRequests, setPendingRequests] = useState(0);
 
   useEffect(() => {
     const s = localStorage.getItem("adminSession");
@@ -34,13 +45,55 @@ export default function AdminDashboardPage() {
     }
   }, []);
 
-  const stats = useMemo(() => {
-    // demo numbers for now
-    return {
-      students: 1200,
-      lecturers: 75,
-      courses: 420,
-      departments: 12,
+  useEffect(() => {
+    let active = true;
+
+    const loadStats = async () => {
+      setLoadingStats(true);
+      setStatsError("");
+
+      const [studentsRes, lecturersRes, coursesRes, departmentsRes] = await Promise.all([
+        supabase.from("students").select("*", { count: "exact", head: true }),
+        supabase.from("lecturers").select("*", { count: "exact", head: true }),
+        supabase.from("courses").select("*", { count: "exact", head: true }),
+        supabase.from("departments").select("*", { count: "exact", head: true }),
+      ]);
+      const pendingRes = await supabase
+        .from("result_edit_requests")
+        .select("*", { count: "exact", head: true })
+        .eq("status", "pending");
+
+      const errors = [
+        studentsRes.error,
+        lecturersRes.error,
+        coursesRes.error,
+        departmentsRes.error,
+      ].filter(Boolean);
+
+      if (!active) return;
+
+      if (errors.length > 0) {
+        setStatsError("Unable to load dashboard stats from Supabase.");
+        setLoadingStats(false);
+        return;
+      }
+
+      setStats({
+        students: studentsRes.count ?? 0,
+        lecturers: lecturersRes.count ?? 0,
+        courses: coursesRes.count ?? 0,
+        departments: departmentsRes.count ?? 0,
+      });
+      setPendingRequests(pendingRes.count ?? 0);
+      setLoadingStats(false);
+    };
+
+    loadStats();
+    const interval = window.setInterval(loadStats, 15000);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
     };
   }, []);
 
@@ -70,26 +123,51 @@ export default function AdminDashboardPage() {
             >
               Logout
             </Link>
+            <Link
+              href="/admin/notifications"
+              className="relative inline-flex items-center gap-2 border border-white bg-white text-black px-4 py-2 rounded-lg text-sm hover:bg-gray-200 active:bg-black active:text-white active:border-white transition"
+            >
+              <FaBell className="text-xs" />
+              Notifications
+              {pendingRequests > 0 && (
+                <span className="absolute -top-2 -right-2 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[10px] flex items-center justify-center">
+                  {pendingRequests}
+                </span>
+              )}
+            </Link>
           </div>
         </div>
 
         {/* Stats */}
+        {statsError && (
+          <div className="border border-red-200 bg-red-50 rounded-xl p-3 text-sm text-red-700">
+            {statsError}
+          </div>
+        )}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="border border-gray-300 rounded-xl p-4">
             <p className="text-xs text-gray-500">Students</p>
-            <p className="text-xl font-bold text-black mt-1">{stats.students}</p>
+            <p className="text-xl font-bold text-black mt-1">
+              {loadingStats ? "..." : stats.students}
+            </p>
           </div>
           <div className="border border-gray-300 rounded-xl p-4">
             <p className="text-xs text-gray-500">Lecturers</p>
-            <p className="text-xl font-bold text-black mt-1">{stats.lecturers}</p>
+            <p className="text-xl font-bold text-black mt-1">
+              {loadingStats ? "..." : stats.lecturers}
+            </p>
           </div>
           <div className="border border-gray-300 rounded-xl p-4">
             <p className="text-xs text-gray-500">Courses</p>
-            <p className="text-xl font-bold text-black mt-1">{stats.courses}</p>
+            <p className="text-xl font-bold text-black mt-1">
+              {loadingStats ? "..." : stats.courses}
+            </p>
           </div>
           <div className="border border-gray-300 rounded-xl p-4">
             <p className="text-xs text-gray-500">Departments</p>
-            <p className="text-xl font-bold text-black mt-1">{stats.departments}</p>
+            <p className="text-xl font-bold text-black mt-1">
+              {loadingStats ? "..." : stats.departments}
+            </p>
           </div>
         </div>
 
@@ -203,13 +281,9 @@ export default function AdminDashboardPage() {
                 <p className="text-xs text-gray-600">Roles and system controls</p>
               </div>
             </div>
-            <button
-              type="button"
-              className={`${buttonClass} inline-block mt-4`}
-              onClick={() => alert("We’ll build this later.")}
-            >
+            <Link href="/admin/settings" className={`${buttonClass} inline-block mt-4`}>
               Open
-            </button>
+            </Link>
           </div>
         </div>
       </div>

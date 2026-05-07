@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FaArrowLeft, FaChevronDown, FaCheck } from "react-icons/fa";
 import {
@@ -19,24 +20,35 @@ import {
   Cell,
   Legend,
 } from "recharts";
+import { supabase } from "@/lib/supabase";
+
+type SessionOption = { id: string; name: string };
+type MetricKey = "ca" | "exam" | "total";
+
+type StudentProfile = {
+  id: string;
+  fullName: string;
+  matric: string;
+  faculty: string;
+  department: string;
+  level: string;
+};
 
 type ResultCourse = {
-  id: number;
+  id: string;
   code: string;
   title: string;
   unit: number;
   ca: number;
   exam: number;
+  total: number;
 };
 
 type GradeRow = ResultCourse & {
-  total: number;
   grade: string;
   point: number;
   qualityPoint: number;
 };
-
-type MetricKey = "ca" | "exam" | "total";
 
 function getGrade(total: number) {
   if (total >= 70) return { grade: "A", point: 5 };
@@ -73,13 +85,12 @@ function CustomDropdown({
   return (
     <div className="relative" ref={containerRef}>
       <label className="block text-sm font-medium text-black mb-1.5">{label}</label>
-
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         className="w-full flex items-center justify-between rounded-xl border border-gray-300 bg-white px-3 py-3 text-black shadow-sm hover:border-black focus:outline-none focus:ring-2 focus:ring-black/10"
       >
-        <span className="text-sm">{value}</span>
+        <span className="text-sm">{value || "Select"}</span>
         <FaChevronDown className={`text-xs text-gray-500 transition ${open ? "rotate-180" : ""}`} />
       </button>
 
@@ -110,24 +121,23 @@ function CustomDropdown({
   );
 }
 
-// Demo data (replace with backend later)
-const resultData: ResultCourse[] = [
-  { id: 1, code: "SEN402", title: "Software Engineering Economics", unit: 2, ca: 26, exam: 52 },
-  { id: 2, code: "SEN406", title: "Open Source Software Dev. & Application", unit: 2, ca: 22, exam: 41 },
-  { id: 3, code: "SEN408", title: "Distributed, Parallel & Cloud Computing", unit: 2, ca: 24, exam: 38 },
-  { id: 4, code: "SEN410", title: "Software Architecture and Design", unit: 2, ca: 18, exam: 34 },
-  { id: 5, code: "EEP412", title: "Business Creation and Growth", unit: 2, ca: 20, exam: 36 },
-  { id: 6, code: "SEN414", title: "Human Computer Interaction", unit: 2, ca: 25, exam: 40 },
-  { id: 7, code: "SEN422", title: "Special Topics in Software Engineering", unit: 2, ca: 19, exam: 33 },
-  { id: 8, code: "SEN416", title: "Game Design and Development", unit: 2, ca: 21, exam: 39 },
-  { id: 9, code: "SEN499", title: "Final Year Student Project", unit: 6, ca: 27, exam: 58 },
-];
-
 export default function StudentAnalyticsPage() {
-  const [session, setSession] = useState("2025/2026");
-  const [semester, setSemester] = useState("2nd Semester");
+  const router = useRouter();
   const [isMobile, setIsMobile] = useState(false);
   const [activeMetric, setActiveMetric] = useState<MetricKey>("total");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const [student, setStudent] = useState<StudentProfile | null>(null);
+  const [sessionOptions, setSessionOptions] = useState<SessionOption[]>([]);
+  const [session, setSession] = useState("");
+  const [semester, setSemester] = useState("2nd Semester");
+  const [resultData, setResultData] = useState<ResultCourse[]>([]);
+
+  const selectedSessionId = useMemo(
+    () => sessionOptions.find((s) => s.name === session)?.id ?? "",
+    [sessionOptions, session]
+  );
 
   useEffect(() => {
     const checkScreen = () => setIsMobile(window.innerWidth < 640);
@@ -136,20 +146,117 @@ export default function StudentAnalyticsPage() {
     return () => window.removeEventListener("resize", checkScreen);
   }, []);
 
-  const gradedRows: GradeRow[] = useMemo(() => {
-    return resultData.map((course) => {
-      const total = course.ca + course.exam;
-      const { grade, point } = getGrade(total);
+  useEffect(() => {
+    const loadMeta = async () => {
+      setLoading(true);
+      setError("");
+      const rawProfile = localStorage.getItem("studentProfile");
+      if (!rawProfile) {
+        router.push("/student-login");
+        return;
+      }
 
-      return {
-        ...course,
-        total,
-        grade,
-        point,
-        qualityPoint: point * course.unit,
-      };
-    });
-  }, []);
+      let parsed: { matric?: string } | null = null;
+      try {
+        parsed = JSON.parse(rawProfile) as { matric?: string };
+      } catch {
+        router.push("/student-login");
+        return;
+      }
+
+      const { data: studentRow } = await supabase
+        .from("students")
+        .select("id, full_name, matric, level, faculties(name), departments(name)")
+        .ilike("matric", parsed?.matric ?? "")
+        .maybeSingle();
+      if (!studentRow) {
+        setError("Unable to load your student profile.");
+        setLoading(false);
+        return;
+      }
+
+      setStudent({
+        id: studentRow.id,
+        fullName: studentRow.full_name,
+        matric: studentRow.matric,
+        level: studentRow.level,
+        faculty: (studentRow as { faculties: { name: string } | null }).faculties?.name ?? "",
+        department: (studentRow as { departments: { name: string } | null }).departments?.name ?? "",
+      });
+
+      const [{ data: sessions }, { data: settings }] = await Promise.all([
+        supabase.from("academic_sessions").select("id, name").order("name", { ascending: false }),
+        supabase
+          .from("system_settings")
+          .select("current_session_id, current_semester")
+          .eq("id", 1)
+          .maybeSingle(),
+      ]);
+      const mappedSessions = (sessions ?? []).map((s) => ({ id: s.id, name: s.name }));
+      setSessionOptions(mappedSessions);
+
+      const defaultSession = mappedSessions.find((s) => s.id === settings?.current_session_id) ?? mappedSessions[0];
+      if (defaultSession) setSession(defaultSession.name);
+      if (settings?.current_semester) setSemester(settings.current_semester);
+      setLoading(false);
+    };
+
+    loadMeta();
+  }, [router]);
+
+  useEffect(() => {
+    const loadResults = async () => {
+      if (!student?.id || !selectedSessionId || !semester) return;
+      setLoading(true);
+
+      const { data: rows } = await supabase
+        .from("course_result_rows")
+        .select("id, ca, exam, total, course_results!inner(session_id, semester, courses(code, title, unit))")
+        .eq("student_id", student.id)
+        .eq("course_results.session_id", selectedSessionId)
+        .eq("course_results.semester", semester)
+        .eq("course_results.status", "submitted")
+        .order("created_at", { ascending: true });
+
+      const mapped: ResultCourse[] = (rows ?? []).map((r) => {
+        const result = r as {
+          id: string;
+          ca: number;
+          exam: number;
+          total: number;
+          course_results: { courses: { code: string; title: string; unit: number } | null };
+        };
+        return {
+          id: result.id,
+          code: result.course_results?.courses?.code ?? "N/A",
+          title: result.course_results?.courses?.title ?? "Untitled Course",
+          unit: Number(result.course_results?.courses?.unit ?? 0),
+          ca: Number(result.ca ?? 0),
+          exam: Number(result.exam ?? 0),
+          total: Number(result.total ?? 0),
+        };
+      });
+
+      setResultData(mapped);
+      setLoading(false);
+    };
+
+    loadResults();
+  }, [student?.id, selectedSessionId, semester]);
+
+  const gradedRows: GradeRow[] = useMemo(
+    () =>
+      resultData.map((course) => {
+        const { grade, point } = getGrade(course.total);
+        return {
+          ...course,
+          grade,
+          point,
+          qualityPoint: point * course.unit,
+        };
+      }),
+    [resultData]
+  );
 
   const lineChartData = gradedRows.map((row) => ({
     code: row.code,
@@ -163,37 +270,16 @@ export default function StudentAnalyticsPage() {
     total: row.total,
   }));
 
-  const rawGradeDistribution = ["A", "B", "C", "D", "E", "F"].map((grade) => ({
-    name: grade,
-    value: gradedRows.filter((row) => row.grade === grade).length,
-  }));
-
-  const gradeDistribution = rawGradeDistribution
-    .filter((item) => item.value > 0)
-    .sort((a, b) => b.value - a.value);
-
-  const classPositionData = gradedRows.map((row) => {
-    const classSize = 42; // demo
-    const rank = Math.max(1, Math.min(classSize, Math.floor((100 - row.total) / 4) + 1));
-    const percentile = Math.round(((classSize - rank + 1) / classSize) * 100);
-
-    return {
-      code: row.code,
-      total: row.total,
-      classSize,
-      rank,
-      percentile,
-    };
-  });
+  const gradeDistribution = ["A", "B", "C", "D", "E", "F"]
+    .map((grade) => ({ name: grade, value: gradedRows.filter((row) => row.grade === grade).length }))
+    .filter((x) => x.value > 0);
 
   const weakCourses = gradedRows.filter((row) => row.total < 50);
   const lowExamCourses = gradedRows.filter((row) => row.exam < 35);
   const lowCaCourses = gradedRows.filter((row) => row.ca < 20);
-  const manyBandC = gradedRows.filter((row) => row.grade === "B" || row.grade === "C").length >= 4;
 
   let performanceSuggestion =
     "Strong performance this semester. Keep your revision pattern consistent and continue practicing past questions.";
-
   if (weakCourses.length >= 2) {
     performanceSuggestion =
       "You should focus more on tutorials and problem-solving practice. Multiple low totals suggest you need more guided revision weekly.";
@@ -203,83 +289,27 @@ export default function StudentAnalyticsPage() {
   } else if (lowCaCourses.length >= 3) {
     performanceSuggestion =
       "Your CA is weaker in several courses. Focus on attendance, assignments, and continuous assessments early in the semester.";
-  } else if (manyBandC) {
-    performanceSuggestion =
-      "You are doing okay, but there is room to move from B/C grades to A. Focus more on deeper reading and tutorials in core courses.";
   }
 
-  const metricConfig: Record<
-    MetricKey,
-    { label: string; max: number; key: MetricKey; description: string }
-  > = {
-    ca: {
-      label: "CA",
-      max: 30,
-      key: "ca",
-      description: "Continuous Assessment scores (over 30)",
-    },
-    exam: {
-      label: "Exam",
-      max: 70,
-      key: "exam",
-      description: "Exam scores (over 70)",
-    },
-    total: {
-      label: "Total",
-      max: 100,
-      key: "total",
-      description: "Total scores (CA + Exam, over 100)",
-    },
+  const metricConfig: Record<MetricKey, { label: string; max: number; key: MetricKey; description: string }> = {
+    ca: { label: "CA", max: 30, key: "ca", description: "Continuous Assessment scores (over 30)" },
+    exam: { label: "Exam", max: 70, key: "exam", description: "Exam scores (over 70)" },
+    total: { label: "Total", max: 100, key: "total", description: "Total scores (CA + Exam, over 100)" },
   };
-
   const currentMetric = metricConfig[activeMetric];
 
   const pieShadePalette = ["#000000", "#2b2b2b", "#555555", "#7a7a7a", "#a0a0a0", "#c7c7c7"];
 
-  const gradeTextColorMap: Record<string, string> = {
-    A: "#16a34a",
-    B: "#65a30d",
-    C: "#eab308",
-    D: "#ca8a04",
-    E: "#f97316",
-    F: "#dc2626",
-  };
-
-  const renderPieGradeLabel = (props: any) => {
-    const { cx, cy, midAngle, innerRadius, outerRadius, name } = props;
-    const RADIAN = Math.PI / 180;
-    const radius = innerRadius + (outerRadius - innerRadius) * 0.55;
-    const x = cx + radius * Math.cos(-midAngle * RADIAN);
-    const y = cy + radius * Math.sin(-midAngle * RADIAN);
-
-    return (
-      <text
-        x={x}
-        y={y}
-        fill={gradeTextColorMap[name] || "#111827"}
-        textAnchor="middle"
-        dominantBaseline="central"
-        fontSize={12}
-        fontWeight={700}
-      >
-        {name}
-      </text>
-    );
-  };
-
   return (
     <main className="min-h-screen bg-white p-4 md:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
-        {/* Header */}
         <div className="bg-black border border-black rounded-2xl p-6 md:p-8 shadow-sm">
           <div className="flex items-start justify-between gap-4 flex-wrap">
             <div>
               <p className="text-sm text-gray-300">Student Portal</p>
-              <h1 className="text-2xl md:text-3xl font-bold text-white mt-1">
-                Performance Analytics
-              </h1>
+              <h1 className="text-2xl md:text-3xl font-bold text-white mt-1">Performance Analytics</h1>
               <p className="text-sm text-gray-200 mt-2">
-                Visual breakdown of your CA, Exam, Total scores, grades, and class position.
+                {student?.fullName ?? "Student"} • {student?.matric ?? "—"} • {student?.department ?? "—"}
               </p>
             </div>
 
@@ -293,34 +323,21 @@ export default function StudentAnalyticsPage() {
           </div>
         </div>
 
-        {/* Filters */}
         <div className="border border-gray-300 rounded-xl p-4 md:p-5">
           <h2 className="text-lg font-semibold text-black mb-4">Analytics Filters</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <CustomDropdown
-              label="Session"
-              value={session}
-              onChange={setSession}
-              options={["2025/2026", "2024/2025", "2023/2024"]}
-            />
-            <CustomDropdown
-              label="Semester"
-              value={semester}
-              onChange={setSemester}
-              options={["2nd Semester", "1st Semester"]}
-            />
+            <CustomDropdown label="Session" value={session} onChange={setSession} options={sessionOptions.map((s) => s.name)} />
+            <CustomDropdown label="Semester" value={semester} onChange={setSemester} options={["1st Semester", "2nd Semester", "Summer"]} />
           </div>
         </div>
 
-        {/* Performance Insight */}
         <div className="border border-gray-300 rounded-xl p-4 md:p-5">
           <h2 className="text-lg font-semibold text-black">Performance Insight</h2>
           <p className="text-sm text-gray-800 mt-2">{performanceSuggestion}</p>
-
           <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="border border-gray-300 rounded-lg p-3">
-              <p className="text-xs text-gray-500">Courses Below 50</p>
-              <p className="text-base font-semibold text-black mt-1">{weakCourses.length}</p>
+              <p className="text-xs text-gray-500">Uploaded Courses</p>
+              <p className="text-base font-semibold text-black mt-1">{gradedRows.length}</p>
             </div>
             <div className="border border-gray-300 rounded-lg p-3">
               <p className="text-xs text-gray-500">Low CA (&lt; 20)</p>
@@ -333,110 +350,57 @@ export default function StudentAnalyticsPage() {
           </div>
         </div>
 
-        {/* Line/Area Chart with metric switch */}
         <div className="border border-gray-300 rounded-xl p-4 md:p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-lg font-semibold text-black">Score Trend by Course</h2>
               <p className="text-xs text-gray-600 mt-1">{currentMetric.description}</p>
             </div>
-
             <div className="flex flex-wrap gap-2">
-              {(["ca", "exam", "total"] as const).map((metric) => {
-                const active = activeMetric === metric;
-                const label = metric === "ca" ? "CA" : metric === "exam" ? "Exam" : "Total";
-
-                return (
-                  <button
-                    key={metric}
-                    type="button"
-                    onClick={() => setActiveMetric(metric)}
-                    className={`px-3 py-1.5 rounded-lg text-sm border transition ${
-                      active
-                        ? "bg-black text-white border-black"
-                        : "bg-white text-black border-gray-300 hover:border-black"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
+              {(["ca", "exam", "total"] as const).map((metric) => (
+                <button
+                  key={metric}
+                  type="button"
+                  onClick={() => setActiveMetric(metric)}
+                  className={`px-3 py-1.5 rounded-lg text-sm border transition ${
+                    activeMetric === metric
+                      ? "bg-black text-white border-black"
+                      : "bg-white text-black border-gray-300 hover:border-black"
+                  }`}
+                >
+                  {metric === "ca" ? "CA" : metric === "exam" ? "Exam" : "Total"}
+                </button>
+              ))}
             </div>
           </div>
 
           <div className={`${isMobile ? "h-[330px]" : "h-80"} w-full mt-3`}>
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={lineChartData}
-                margin={{
-                  top: 10,
-                  right: 10,
-                  left: isMobile ? -8 : 0,
-                  bottom: isMobile ? 45 : 10,
-                }}
-              >
+              <AreaChart data={lineChartData} margin={{ top: 10, right: 10, left: isMobile ? -8 : 0, bottom: isMobile ? 45 : 10 }}>
                 <defs>
                   <linearGradient id="blackFade" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#000000" stopOpacity={0.28} />
                     <stop offset="100%" stopColor="#000000" stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
-
                 <CartesianGrid strokeDasharray="3 3" />
-                <XAxis
-                  dataKey="code"
-                  interval={0}
-                  tick={{ fontSize: 10 }}
-                  angle={isMobile ? -35 : 0}
-                  textAnchor={isMobile ? "end" : "middle"}
-                  height={isMobile ? 55 : 30}
-                />
-                <YAxis
-                  domain={[0, currentMetric.max]}
-                  tick={{ fontSize: 10 }}
-                  width={isMobile ? 28 : 34}
-                />
+                <XAxis dataKey="code" interval={0} tick={{ fontSize: 10 }} angle={isMobile ? -35 : 0} textAnchor={isMobile ? "end" : "middle"} height={isMobile ? 55 : 30} />
+                <YAxis domain={[0, currentMetric.max]} tick={{ fontSize: 10 }} width={isMobile ? 28 : 34} />
                 <Tooltip />
-                <Area
-                  type="monotone"
-                  dataKey={currentMetric.key}
-                  stroke="none"
-                  fill="url(#blackFade)"
-                />
-                <Line
-                  type="monotone"
-                  dataKey={currentMetric.key}
-                  name={currentMetric.label}
-                  stroke="#000000"
-                  strokeWidth={2.5}
-                  dot={{ r: 2, fill: "#000000" }}
-                  activeDot={{ r: 4, fill: "#000000" }}
-                />
+                <Area type="monotone" dataKey={currentMetric.key} stroke="none" fill="url(#blackFade)" />
+                <Line type="monotone" dataKey={currentMetric.key} name={currentMetric.label} stroke="#000000" strokeWidth={2.5} dot={{ r: 2, fill: "#000000" }} activeDot={{ r: 4, fill: "#000000" }} />
               </AreaChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        {/* Horizontal bar + Pie chart */}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {/* Horizontal bar */}
           <div className="border border-gray-300 rounded-xl p-4 md:p-5">
             <h2 className="text-lg font-semibold text-black">Total Score by Course</h2>
             <p className="text-xs text-gray-600 mt-1">Horizontal comparison (0–100 scale)</p>
-
             <div className="h-[420px] w-full mt-3">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={horizontalBarData}
-                  layout="vertical"
-                  margin={{
-                    top: 5,
-                    right: 10,
-                    left: isMobile ? 0 : 20,
-                    bottom: 5,
-                  }}
-                  barSize={18}
-                >
+                <BarChart data={horizontalBarData} layout="vertical" margin={{ top: 5, right: 10, left: isMobile ? 0 : 20, bottom: 5 }} barSize={18}>
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 10 }} />
                   <YAxis type="category" dataKey="code" width={70} tick={{ fontSize: 10 }} />
@@ -447,106 +411,37 @@ export default function StudentAnalyticsPage() {
             </div>
           </div>
 
-          {/* Pie chart */}
           <div className="border border-gray-300 rounded-xl p-4 md:p-5">
             <h2 className="text-lg font-semibold text-black">Grade Distribution</h2>
-            <p className="text-xs text-gray-600 mt-1">Only grades you scored this semester</p>
-
+            <p className="text-xs text-gray-600 mt-1">Only grades from uploaded results</p>
             <div className="h-[420px] w-full mt-3">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie
-                    data={gradeDistribution}
-                    dataKey="value"
-                    nameKey="name"
-                    cx="50%"
-                    cy="45%"
-                    outerRadius={isMobile ? 90 : 110}
-                    labelLine={false}
-                    label={renderPieGradeLabel}
-                    stroke="none"
-                  >
+                  <Pie data={gradeDistribution} dataKey="value" nameKey="name" cx="50%" cy="45%" outerRadius={isMobile ? 90 : 110} labelLine={false} stroke="none">
                     {gradeDistribution.map((entry, index) => (
-                      <Cell
-                        key={`${entry.name}-${index}`}
-                        fill={pieShadePalette[index] || "#d4d4d4"}
-                      />
+                      <Cell key={`${entry.name}-${index}`} fill={pieShadePalette[index] || "#d4d4d4"} />
                     ))}
                   </Pie>
-
-                  <Tooltip
-                    labelFormatter={(label) => `Grade ${label}`}
-                    formatter={(value) => {
-                      const count = Number(value) || 0;
-                      return `${count} ${count === 1 ? "course" : "courses"} (${count} ${String(
-                        (gradeDistribution.find((g) => g.value === count) || {}).name || ""
-                      )}${count > 1 ? "'s" : ""})`;
-                    }}
-                  />
-
-                  <Legend
-                    verticalAlign="bottom"
-                    height={36}
-                    formatter={(value) => {
-                      const grade = String(value);
-                      const count =
-                        gradeDistribution.find((g) => g.name === grade)?.value ?? 0;
-                      return (
-                        <span
-                          style={{
-                            color: gradeTextColorMap[grade] || "#111827",
-                            fontWeight: 600,
-                          }}
-                        >
-                          {count} {grade}
-                          {count > 1 ? "'s" : ""}
-                        </span>
-                      );
-                    }}
-                  />
+                  <Tooltip />
+                  <Legend verticalAlign="bottom" height={36} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
           </div>
         </div>
 
-        {/* Class position analytics */}
-        <div className="border border-gray-300 rounded-xl overflow-hidden">
-          <div className="bg-black text-white px-4 py-3">
-            <h2 className="font-semibold">Class Position Analytics</h2>
+        {loading && (
+          <div className="border border-gray-300 rounded-xl p-4 text-sm text-gray-700">
+            Loading analytics...
           </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px]">
-              <thead className="bg-gray-100">
-                <tr className="text-left text-sm text-black">
-                  <th className="px-4 py-3 font-semibold">Course</th>
-                  <th className="px-4 py-3 font-semibold text-center">Your Total</th>
-                  <th className="px-4 py-3 font-semibold text-center">Class Size</th>
-                  <th className="px-4 py-3 font-semibold text-center">Position</th>
-                  <th className="px-4 py-3 font-semibold text-center">Percentile</th>
-                </tr>
-              </thead>
-              <tbody>
-                {classPositionData.map((row) => (
-                  <tr key={row.code} className="border-t border-gray-200">
-                    <td className="px-4 py-3 text-sm text-gray-900">{row.code}</td>
-                    <td className="px-4 py-3 text-sm text-center text-gray-900">{row.total}</td>
-                    <td className="px-4 py-3 text-sm text-center text-gray-900">{row.classSize}</td>
-                    <td className="px-4 py-3 text-sm text-center font-medium text-gray-900">
-                      {row.rank}
-                    </td>
-                    <td className="px-4 py-3 text-sm text-center text-gray-900">
-                      Top {row.percentile}%
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        )}
+        {!loading && gradedRows.length === 0 && (
+          <div className="border border-gray-300 rounded-xl p-4 text-sm text-gray-700">
+            No uploaded results found for this session and semester.
           </div>
-        </div>
+        )}
+        {error && <div className="border border-red-200 bg-red-50 rounded-xl p-4 text-sm text-red-700">{error}</div>}
 
-        {/* Bottom navigation */}
         <div className="flex flex-wrap gap-3">
           <Link
             href="/student/results"
@@ -554,7 +449,6 @@ export default function StudentAnalyticsPage() {
           >
             View Result Table
           </Link>
-
           <Link
             href="/student/dashboard"
             className="px-4 py-2 rounded-lg border border-black bg-white text-black text-sm hover:bg-gray-100 active:bg-black active:text-white transition"

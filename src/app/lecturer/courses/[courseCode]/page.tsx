@@ -1,9 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FaArrowLeft, FaCheck, FaChevronDown } from "react-icons/fa";
+import { supabase } from "@/lib/supabase";
 
 type LecturerProfile = {
   name: string;
@@ -56,6 +56,17 @@ type LecturerAssignment = {
   createdAt: string;
 };
 
+type DbResultRow = {
+  id: string;
+  status: "draft" | "submitted";
+  edit_unlocked: boolean;
+  course_result_rows: Array<{
+    ca: number;
+    exam: number;
+    students: { matric: string } | null;
+  }>;
+};
+
 type ResultRowUI = {
   matric: string;
   name: string;
@@ -73,6 +84,7 @@ type CourseResultRecord = {
   lecturerUsername: string;
   lecturerName: string;
   status: "draft" | "submitted";
+  editUnlocked: boolean;
   updatedAt: string;
   rows: Array<{
     matric: string;
@@ -213,19 +225,23 @@ export default function LecturerCourseUploadPage() {
   const [search, setSearch] = useState("");
   const [rows, setRows] = useState<ResultRowUI[]>([]);
   const [pageError, setPageError] = useState("");
+  const [requestingEdit, setRequestingEdit] = useState(false);
+  const [editReason, setEditReason] = useState("");
 
   // ✅ unsaved tracking
   const [unsavedChanges, setUnsavedChanges] = useState(false);
   const lastSavedHashRef = useRef<string>("");
 
-  const load = () => {
+  const load = async () => {
     const p = localStorage.getItem("lecturerProfile");
     if (!p) {
       router.push("/lecturer-login");
       return;
     }
+    let parsedProfile: LecturerProfile;
     try {
-      setProfile(JSON.parse(p));
+      parsedProfile = JSON.parse(p) as LecturerProfile;
+      setProfile(parsedProfile);
     } catch {
       router.push("/lecturer-login");
       return;
@@ -247,6 +263,132 @@ export default function LecturerCourseUploadPage() {
       Array.isArray(safeReadJSON<CourseResultRecord[]>(RESULTS_KEY, []))
         ? safeReadJSON<CourseResultRecord[]>(RESULTS_KEY, [])
         : []
+    );
+
+    const validSemesters = ["1st Semester", "2nd Semester", "Summer"];
+    let resolvedSessionId = "";
+    let resolvedSemester = "2nd Semester";
+    let resolvedSessionName = "";
+    const { data: settingsRow } = await supabase
+      .from("system_settings")
+      .select("current_session_id, current_semester")
+      .eq("id", 1)
+      .maybeSingle();
+    if (settingsRow?.current_semester && validSemesters.includes(settingsRow.current_semester)) {
+      resolvedSemester = settingsRow.current_semester;
+    }
+    if (settingsRow?.current_session_id) {
+      const { data: currentSession } = await supabase
+        .from("academic_sessions")
+        .select("id, name")
+        .eq("id", settingsRow.current_session_id)
+        .maybeSingle();
+      resolvedSessionId = currentSession?.id ?? "";
+      resolvedSessionName = currentSession?.name ?? "";
+    }
+    if (!resolvedSessionName) {
+      const { data: fallbackSession } = await supabase
+        .from("academic_sessions")
+        .select("id, name")
+        .eq("is_active", true)
+        .maybeSingle();
+      resolvedSessionId = fallbackSession?.id ?? "";
+      resolvedSessionName = fallbackSession?.name ?? "2025/2026";
+    }
+    setSession(resolvedSessionName);
+    setSemester(resolvedSemester);
+
+    const [{ data: courseRows }, { data: studentRows }, { data: registrationRows }] = await Promise.all([
+      supabase.from("courses").select("id, code, title, unit, level, semester, faculties(name), departments(name)"),
+      supabase.from("students").select("id, full_name, matric, dob, level, passport_url, is_login_enabled, is_course_reg_enabled, created_at, faculties(name), departments(name)"),
+      supabase
+        .from("course_registrations")
+        .select("id, semester, created_at, courses(id), academic_sessions(name), students(matric)")
+        .eq("semester", resolvedSemester),
+    ]);
+
+    setCourses(
+      (courseRows ?? []).map((c) => ({
+        id: c.id,
+        code: c.code,
+        title: c.title,
+        unit: Number(c.unit ?? 0),
+        level: c.level,
+        semester: c.semester,
+        faculty: (c.faculties as { name: string } | null)?.name ?? "",
+        department: (c.departments as { name: string } | null)?.name ?? "",
+      }))
+    );
+    setStudents(
+      (studentRows ?? []).map((s) => ({
+        id: s.id,
+        fullName: s.full_name,
+        matric: s.matric,
+        dob: String(s.dob),
+        level: s.level,
+        passportDataUrl: s.passport_url ?? undefined,
+        isLoginEnabled: Boolean(s.is_login_enabled),
+        isCourseRegEnabled: Boolean(s.is_course_reg_enabled),
+        createdAt: s.created_at,
+        faculty: (s.faculties as { name: string } | null)?.name ?? "",
+        department: (s.departments as { name: string } | null)?.name ?? "",
+      }))
+    );
+    setRegistrations(
+      (registrationRows ?? [])
+        .filter((r) => ((r.academic_sessions as { name: string } | null)?.name ?? "") === resolvedSessionName)
+        .map((r) => ({
+          id: r.id,
+          courseId: (r.courses as { id: string } | null)?.id ?? "",
+          matric: (r.students as { matric: string } | null)?.matric ?? "",
+          session: (r.academic_sessions as { name: string } | null)?.name ?? "",
+          semester: r.semester,
+          createdAt: r.created_at,
+        }))
+        .filter((r) => r.courseId && r.matric)
+    );
+
+    if (!resolvedSessionId) return;
+    const { data: lecturerRow } = await supabase
+      .from("lecturers")
+      .select("id, username, full_name")
+      .ilike("username", parsedProfile.username)
+      .maybeSingle();
+    if (!lecturerRow) return;
+
+    const { data: assignmentRows } = await supabase
+      .from("lecturer_course_assignments")
+      .select("id, semester, created_at, academic_sessions(name)")
+      .eq("lecturer_id", lecturerRow.id)
+      .eq("session_id", resolvedSessionId)
+      .eq("semester", resolvedSemester);
+    const assignmentIds = (assignmentRows ?? []).map((a) => a.id);
+    if (!assignmentIds.length) {
+      setLecturerAssignments([]);
+      return;
+    }
+    const { data: assignmentCourses } = await supabase
+      .from("lecturer_assignment_courses")
+      .select("assignment_id, course_id")
+      .in("assignment_id", assignmentIds);
+
+    const grouped = new Map<string, string[]>();
+    for (const row of assignmentCourses ?? []) {
+      const list = grouped.get(row.assignment_id) ?? [];
+      list.push(row.course_id);
+      grouped.set(row.assignment_id, list);
+    }
+
+    setLecturerAssignments(
+      (assignmentRows ?? []).map((a) => ({
+        id: a.id,
+        lecturerUsername: lecturerRow.username,
+        lecturerName: lecturerRow.full_name,
+        courseIds: grouped.get(a.id) ?? [],
+        session: (a.academic_sessions as { name: string } | null)?.name ?? resolvedSessionName,
+        semester: a.semester,
+        createdAt: a.created_at,
+      }))
     );
   };
 
@@ -300,12 +442,8 @@ export default function LecturerCourseUploadPage() {
     return opts;
   }, [lecturerAssignments, profile, course]);
 
-  const sessionOptions = useMemo(() => Array.from(new Set(assignmentOptions.map((x) => x.session))), [assignmentOptions]);
-
-  const semesterOptions = useMemo(() => {
-    const filtered = assignmentOptions.filter((x) => x.session === session);
-    return Array.from(new Set(filtered.map((x) => x.semester)));
-  }, [assignmentOptions, session]);
+  const sessionOptions = useMemo(() => (session ? [session] : []), [session]);
+  const semesterOptions = useMemo(() => (semester ? [semester] : []), [semester]);
 
   useEffect(() => {
     if (!assignmentOptions.length) return;
@@ -344,6 +482,10 @@ export default function LecturerCourseUploadPage() {
     return st === "submitted"
       ? { text: "Submitted", cls: "border-gray-300 bg-gray-50 text-black" }
       : { text: "Draft", cls: "border-black bg-white text-black" };
+  }, [currentResultRecord]);
+
+  const isSubmittedLocked = useMemo(() => {
+    return Boolean(currentResultRecord && currentResultRecord.status === "submitted" && !currentResultRecord.editUnlocked);
   }, [currentResultRecord]);
 
   // Build roster from real registrations + existing saved results
@@ -441,7 +583,7 @@ export default function LecturerCourseUploadPage() {
     });
   }, [filteredRows]);
 
-  const canEdit = assignedToLecturer;
+  const canEdit = assignedToLecturer && !isSubmittedLocked;
 
   const handleChange = (matric: string, field: "ca" | "exam", value: string) => {
     if (!canEdit) return;
@@ -454,9 +596,10 @@ export default function LecturerCourseUploadPage() {
     );
   };
 
-  const save = (status: "draft" | "submitted") => {
+  const save = async (status: "draft" | "submitted") => {
     if (!profile || !course) return;
     if (!canEdit) return alert("You are not assigned to this course.");
+    if (!session || !semester) return alert("Session/semester not resolved.");
 
     const id = resultId(course.id, session, semester);
 
@@ -465,6 +608,11 @@ export default function LecturerCourseUploadPage() {
       ca: typeof r.ca === "number" ? r.ca : 0,
       exam: typeof r.exam === "number" ? r.exam : 0,
     }));
+
+    if (currentResultRecord?.status === "submitted" && !currentResultRecord.editUnlocked) {
+      alert("Submitted results are locked. Request admin approval to edit.");
+      return;
+    }
 
     const record: CourseResultRecord = {
       id,
@@ -475,6 +623,7 @@ export default function LecturerCourseUploadPage() {
       lecturerUsername: profile.username.toUpperCase(),
       lecturerName: profile.name,
       status,
+      editUnlocked: false,
       updatedAt: new Date().toISOString(),
       rows: payloadRows,
     };
@@ -485,6 +634,75 @@ export default function LecturerCourseUploadPage() {
       return [record, ...resultsStore];
     })();
 
+    const selectedSession = await supabase
+      .from("academic_sessions")
+      .select("id")
+      .eq("name", session)
+      .maybeSingle();
+    if (!selectedSession.data?.id) {
+      alert("Unable to find session record.");
+      return;
+    }
+    const lecturerRow = await supabase
+      .from("lecturers")
+      .select("id")
+      .ilike("username", profile.username)
+      .maybeSingle();
+    if (!lecturerRow.data?.id) {
+      alert("Unable to find lecturer record.");
+      return;
+    }
+
+    const upsertResult = await supabase
+      .from("course_results")
+      .upsert(
+        {
+          course_id: course.id,
+          session_id: selectedSession.data.id,
+          semester,
+          lecturer_id: lecturerRow.data.id,
+          status,
+          edit_unlocked: status === "submitted" ? false : currentResultRecord?.editUnlocked ?? false,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "course_id,session_id,semester" }
+      )
+      .select("id")
+      .single();
+    if (upsertResult.error || !upsertResult.data?.id) {
+      alert(`Unable to save ${status}: ${upsertResult.error?.message ?? "Unknown error"}`);
+      return;
+    }
+
+    const resultIdValue = upsertResult.data.id;
+    const clearRows = await supabase.from("course_result_rows").delete().eq("result_id", resultIdValue);
+    if (clearRows.error) {
+      alert(`Unable to update rows: ${clearRows.error.message}`);
+      return;
+    }
+
+    const studentIdByMatric = new Map<string, string>();
+    for (const s of students) studentIdByMatric.set(s.matric.toUpperCase(), s.id);
+    const rowPayload = rows
+      .map((r) => {
+        const studentId = studentIdByMatric.get(r.matric.toUpperCase());
+        if (!studentId) return null;
+        return {
+          result_id: resultIdValue,
+          student_id: studentId,
+          ca: typeof r.ca === "number" ? r.ca : 0,
+          exam: typeof r.exam === "number" ? r.exam : 0,
+        };
+      })
+      .filter(Boolean) as Array<{ result_id: string; student_id: string; ca: number; exam: number }>;
+    if (rowPayload.length) {
+      const insertRows = await supabase.from("course_result_rows").insert(rowPayload);
+      if (insertRows.error) {
+        alert(`Unable to save row marks: ${insertRows.error.message}`);
+        return;
+      }
+    }
+
     setResultsStore(next);
     localStorage.setItem(RESULTS_KEY, JSON.stringify(next));
 
@@ -494,6 +712,142 @@ export default function LecturerCourseUploadPage() {
 
     alert(status === "draft" ? "Draft saved." : "Results submitted.");
     if (status === "submitted") router.push("/lecturer/dashboard");
+  };
+
+  useEffect(() => {
+    const loadExistingResult = async () => {
+      if (!course?.id || !session || !semester) return;
+      const sessionRow = await supabase
+        .from("academic_sessions")
+        .select("id")
+        .eq("name", session)
+        .maybeSingle();
+      if (!sessionRow.data?.id) return;
+      const resultRow = await supabase
+        .from("course_results")
+        .select("id, status, course_result_rows(ca, exam, students(matric))")
+        .eq("course_id", course.id)
+        .eq("session_id", sessionRow.data.id)
+        .eq("semester", semester)
+        .maybeSingle();
+      if (resultRow.error || !resultRow.data) return;
+      const dbResult = resultRow.data as DbResultRow;
+      const record: CourseResultRecord = {
+        id: resultId(course.id, session, semester),
+        courseId: course.id,
+        courseCode: course.code,
+        session,
+        semester,
+        lecturerUsername: profile?.username?.toUpperCase() ?? "",
+        lecturerName: profile?.name ?? "",
+        status: dbResult.status,
+        editUnlocked: Boolean(dbResult.edit_unlocked),
+        updatedAt: new Date().toISOString(),
+        rows: (dbResult.course_result_rows ?? []).map((r) => ({
+          matric: r.students?.matric?.toUpperCase() ?? "",
+          ca: Number(r.ca ?? 0),
+          exam: Number(r.exam ?? 0),
+        })),
+      };
+      setResultsStore((prev) => {
+        const existing = prev.some((x) => x.id === record.id);
+        return existing ? prev.map((x) => (x.id === record.id ? record : x)) : [record, ...prev];
+      });
+    };
+    loadExistingResult();
+  }, [course?.id, course?.code, profile?.name, profile?.username, session, semester]);
+
+  const checkApprovalStatus = async () => {
+    if (!course?.id || !session || !semester) return;
+    const sessionRow = await supabase
+      .from("academic_sessions")
+      .select("id")
+      .eq("name", session)
+      .maybeSingle();
+    if (!sessionRow.data?.id) return;
+    const resultRow = await supabase
+      .from("course_results")
+      .select("id, status, edit_unlocked")
+      .eq("course_id", course.id)
+      .eq("session_id", sessionRow.data.id)
+      .eq("semester", semester)
+      .maybeSingle();
+    if (!resultRow.data) {
+      alert("No saved result record found yet.");
+      return;
+    }
+    const unlocked = Boolean(resultRow.data.edit_unlocked);
+    setResultsStore((prev) =>
+      prev.map((x) =>
+        x.id === resultId(course.id, session, semester)
+          ? { ...x, status: resultRow.data.status as "draft" | "submitted", editUnlocked: unlocked }
+          : x
+      )
+    );
+    alert(unlocked ? "Approved: you can now edit and re-submit." : "Still pending admin approval.");
+  };
+
+  const requestEditApproval = async () => {
+    if (!currentResultRecord || !course) return;
+    if (currentResultRecord.status !== "submitted") {
+      alert("Only submitted results need approval to edit.");
+      return;
+    }
+    if (currentResultRecord.editUnlocked) {
+      alert("Edit is already approved. You can update now.");
+      return;
+    }
+    setRequestingEdit(true);
+    const sessionRow = await supabase.from("academic_sessions").select("id").eq("name", session).maybeSingle();
+    const lecturerRow = await supabase
+      .from("lecturers")
+      .select("id")
+      .ilike("username", profile?.username ?? "")
+      .maybeSingle();
+    if (!sessionRow.data?.id || !lecturerRow.data?.id || !course.id) {
+      setRequestingEdit(false);
+      alert("Unable to create request. Missing record linkage.");
+      return;
+    }
+    const resultRow = await supabase
+      .from("course_results")
+      .select("id")
+      .eq("course_id", course.id)
+      .eq("session_id", sessionRow.data.id)
+      .eq("semester", semester)
+      .maybeSingle();
+    if (!resultRow.data?.id) {
+      setRequestingEdit(false);
+      alert("No submitted result found to request edit for.");
+      return;
+    }
+
+    const existingPending = await supabase
+      .from("result_edit_requests")
+      .select("id")
+      .eq("course_result_id", resultRow.data.id)
+      .eq("lecturer_id", lecturerRow.data.id)
+      .eq("status", "pending")
+      .maybeSingle();
+    if (existingPending.data?.id) {
+      setRequestingEdit(false);
+      alert("An edit request is already pending admin approval.");
+      return;
+    }
+
+    const requestRes = await supabase.from("result_edit_requests").insert({
+      course_result_id: resultRow.data.id,
+      lecturer_id: lecturerRow.data.id,
+      reason: editReason.trim() || null,
+      status: "pending",
+    });
+    setRequestingEdit(false);
+    if (requestRes.error) {
+      alert(`Unable to send request: ${requestRes.error.message}`);
+      return;
+    }
+    setEditReason("");
+    alert("Edit request sent to admin.");
   };
 
   const safeBack = () => {
@@ -535,6 +889,11 @@ export default function LecturerCourseUploadPage() {
                     {course.title} • {course.unit} unit(s)
                   </span>
                 )}
+                {isSubmittedLocked && (
+                  <span className="inline-flex items-center px-3 py-1 rounded-full text-xs border border-white bg-white text-black">
+                    Locked: Admin approval required
+                  </span>
+                )}
               </div>
 
               {pageError && (
@@ -547,7 +906,7 @@ export default function LecturerCourseUploadPage() {
             <button
               type="button"
               onClick={safeBack}
-              className="inline-flex items-center gap-2 border border-white bg-white text-black px-4 py-2 rounded-lg text-sm hover:bg-gray-200 active:bg-black active:text-white transition"
+              className="inline-flex items-center gap-2 border border-white bg-white text-black px-4 py-2 rounded-lg text-sm hover:bg-gray-200 active:bg-black active:text-white transition no-print"
             >
               <FaArrowLeft className="text-xs" />
               Back
@@ -558,22 +917,20 @@ export default function LecturerCourseUploadPage() {
         {/* Controls */}
         <div className="border border-gray-300 rounded-2xl p-4 md:p-6">
           <h2 className="text-lg font-semibold text-black">Controls</h2>
-          <p className="text-xs text-gray-600 mt-1">
-            Session/Semester options are controlled by Admin Assignments.
-          </p>
+          <p className="text-xs text-gray-600 mt-1">Session/Semester is locked to Admin Settings.</p>
 
           <div className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-4">
             <Dropdown
               label="Session"
               value={session || "Select"}
               options={sessionOptions.length ? sessionOptions : ["No session found"]}
-              onChange={(v) => setSession(v)}
+              onChange={() => {}}
             />
             <Dropdown
               label="Semester"
               value={semester || "Select"}
               options={semesterOptions.length ? semesterOptions : ["No semester found"]}
-              onChange={(v) => setSemester(v)}
+              onChange={() => {}}
             />
             <Dropdown
               label="Department Filter"
@@ -592,9 +949,45 @@ export default function LecturerCourseUploadPage() {
             </div>
           </div>
 
-          {!canEdit && (
-            <div className="mt-4 border border-gray-300 rounded-xl p-4 text-sm text-gray-700">
-              Editing is disabled because you are not assigned to this course for the selected session/semester.
+          {isSubmittedLocked && (
+            <div className="mt-3 space-y-2 no-print">
+              <div>
+                <label className="block text-sm font-medium text-black mb-1.5">Reason for editing result</label>
+                <textarea
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  placeholder="State reason for requesting edit approval..."
+                  className="w-full rounded-xl border border-gray-300 px-3 py-2.5 text-black outline-none focus:border-black"
+                  rows={3}
+                />
+              </div>
+              <div className="flex gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={requestEditApproval}
+                className={buttonClass}
+                disabled={requestingEdit}
+              >
+                {requestingEdit ? "Sending Request..." : "Request Admin Approval to Edit"}
+              </button>
+              <button
+                type="button"
+                onClick={checkApprovalStatus}
+                className={lightBtn}
+              >
+                Check Approval Status
+              </button>
+              <button type="button" onClick={() => window.print()} className={lightBtn}>
+                Print Class Results
+              </button>
+              </div>
+            </div>
+          )}
+          {!isSubmittedLocked && (
+            <div className="mt-3 no-print">
+              <button type="button" onClick={() => window.print()} className={lightBtn}>
+                Print Class Results
+              </button>
             </div>
           )}
         </div>
@@ -681,7 +1074,7 @@ export default function LecturerCourseUploadPage() {
         </div>
 
         {/* Sticky footer actions */}
-        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-300">
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-300 no-print">
           <div className="max-w-7xl mx-auto p-4 flex items-center justify-between gap-3 flex-wrap">
             <div className="text-sm text-gray-700">
               Course: <span className="font-semibold text-black">{courseCodeParam}</span>
@@ -700,6 +1093,16 @@ export default function LecturerCourseUploadPage() {
           </div>
         </div>
       </div>
+      <style jsx global>{`
+        @media print {
+          .no-print {
+            display: none !important;
+          }
+          body {
+            background: white !important;
+          }
+        }
+      `}</style>
     </main>
   );
 }

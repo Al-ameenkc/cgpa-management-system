@@ -15,6 +15,27 @@ type RequestItem = {
   course_results: { courses: { code: string; title: string } | null; semester: string; academic_sessions: { name: string } | null } | null;
 };
 
+type RequestItemRow = {
+  id: string;
+  reason: string | null;
+  status: "pending" | "approved" | "rejected";
+  created_at: string;
+  course_result_id: string;
+  lecturers: { username: string; full_name: string }[] | { username: string; full_name: string } | null;
+  course_results:
+    | {
+        courses: { code: string; title: string }[] | { code: string; title: string } | null;
+        semester: string;
+        academic_sessions: { name: string }[] | { name: string } | null;
+      }[]
+    | {
+        courses: { code: string; title: string }[] | { code: string; title: string } | null;
+        semester: string;
+        academic_sessions: { name: string }[] | { name: string } | null;
+      }
+    | null;
+};
+
 const buttonClass =
   "px-3 py-2 rounded-lg bg-black text-white text-xs border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
 
@@ -30,7 +51,38 @@ export default function AdminNotificationsPage() {
         "id, reason, status, created_at, course_result_id, lecturers(username, full_name), course_results(semester, academic_sessions(name), courses(code, title))"
       )
       .order("created_at", { ascending: false });
-    setItems((data ?? []) as RequestItem[]);
+    const rows = (data ?? []) as RequestItemRow[];
+    const normalized = rows.map((row) => {
+      const lecturer = Array.isArray(row.lecturers) ? row.lecturers[0] ?? null : row.lecturers;
+      const courseResult = Array.isArray(row.course_results) ? row.course_results[0] ?? null : row.course_results;
+      const course = courseResult
+        ? Array.isArray(courseResult.courses)
+          ? courseResult.courses[0] ?? null
+          : courseResult.courses
+        : null;
+      const session = courseResult
+        ? Array.isArray(courseResult.academic_sessions)
+          ? courseResult.academic_sessions[0] ?? null
+          : courseResult.academic_sessions
+        : null;
+
+      return {
+        id: row.id,
+        reason: row.reason,
+        status: row.status,
+        created_at: row.created_at,
+        course_result_id: row.course_result_id,
+        lecturers: lecturer,
+        course_results: courseResult
+          ? {
+              courses: course,
+              semester: courseResult.semester,
+              academic_sessions: session,
+            }
+          : null,
+      } satisfies RequestItem;
+    });
+    setItems(normalized);
     setLoading(false);
   };
 

@@ -39,11 +39,16 @@ type CourseRegistration = {
 type LecturerAssignmentRow = {
   id: string;
   created_at: string;
-  lecturers: { full_name: string } | null;
+  lecturers: { full_name: string }[] | { full_name: string } | null;
 };
 
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
+
+function firstRelation<T>(value: T[] | T | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
 
 export default function StudentCourseRegistrationPage() {
   const router = useRouter();
@@ -96,8 +101,8 @@ export default function StudentCourseRegistrationPage() {
     const syncedProfile: StudentProfile = {
       fullName: studentRow.full_name,
       matric: studentRow.matric,
-      faculty: (studentRow as any).faculties?.name ?? "",
-      department: (studentRow as any).departments?.name ?? "",
+      faculty: firstRelation((studentRow as any).faculties)?.name ?? "",
+      department: firstRelation((studentRow as any).departments)?.name ?? "",
       level: studentRow.level,
       passportDataUrl: studentRow.passport_url ?? null,
       isCourseRegEnabled: studentRow.is_course_reg_enabled,
@@ -240,8 +245,8 @@ export default function StudentCourseRegistrationPage() {
         code: c.code,
         title: c.title,
         unit: c.unit,
-        faculty: c.faculties?.name ?? "",
-        department: c.departments?.name ?? "",
+        faculty: firstRelation(c.faculties)?.name ?? "",
+        department: firstRelation(c.departments)?.name ?? "",
         level: c.level,
         semester: c.semester,
       }));
@@ -266,7 +271,7 @@ export default function StudentCourseRegistrationPage() {
         );
         const nameByAssignment = new Map<string, string>();
         for (const a of sortedAssignments) {
-          nameByAssignment.set(a.id, a.lecturers?.full_name ?? "Not Assigned");
+          nameByAssignment.set(a.id, firstRelation(a.lecturers)?.full_name ?? "Not Assigned");
         }
         const map = new Map<string, string>();
         for (const row of lecturerCourseRows ?? []) {

@@ -38,6 +38,11 @@ type GradeRow = ResultCourse & {
   resultUploaded: boolean;
 };
 
+function firstRelation<T>(value: T[] | T | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
+
 function getGrade(total: number) {
   if (total >= 70) return { grade: "A", point: 5 };
   if (total >= 60) return { grade: "B", point: 4 };
@@ -163,8 +168,9 @@ export default function StudentResultsPage() {
         fullName: studentRow.full_name,
         matric: studentRow.matric,
         level: studentRow.level,
-        faculty: (studentRow as { faculties: { name: string } | null }).faculties?.name ?? "",
-        department: (studentRow as { departments: { name: string } | null }).departments?.name ?? "",
+        faculty: firstRelation((studentRow as { faculties: { name: string }[] | { name: string } | null }).faculties)?.name ?? "",
+        department:
+          firstRelation((studentRow as { departments: { name: string }[] | { name: string } | null }).departments)?.name ?? "",
       });
 
       const [{ data: sessions }, { data: settings }] = await Promise.all([
@@ -215,9 +221,11 @@ export default function StudentResultsPage() {
         ca: number;
         exam: number;
         total: number;
-        course_results: { course_id: string };
+        course_results: { course_id: string }[] | { course_id: string } | null;
       }>) {
-        scoreByCourseId.set(row.course_results.course_id, {
+        const courseResult = firstRelation(row.course_results);
+        if (!courseResult?.course_id) continue;
+        scoreByCourseId.set(courseResult.course_id, {
           ca: Number(row.ca ?? 0),
           exam: Number(row.exam ?? 0),
           total: Number(row.total ?? 0),
@@ -226,7 +234,7 @@ export default function StudentResultsPage() {
 
       const mergedRows: ResultCourse[] = (registrations ?? []).map((row) => {
         const score = scoreByCourseId.get(row.course_id);
-        const courseInfo = row.courses as { code: string; title: string; unit: number } | null;
+        const courseInfo = firstRelation(row.courses as { code: string; title: string; unit: number }[] | { code: string; title: string; unit: number } | null);
         return {
           id: row.id,
           courseId: row.course_id,

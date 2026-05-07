@@ -50,6 +50,11 @@ type GradeRow = ResultCourse & {
   qualityPoint: number;
 };
 
+function firstRelation<T>(value: T[] | T | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
+
 function getGrade(total: number) {
   if (total >= 70) return { grade: "A", point: 5 };
   if (total >= 60) return { grade: "B", point: 4 };
@@ -180,8 +185,9 @@ export default function StudentAnalyticsPage() {
         fullName: studentRow.full_name,
         matric: studentRow.matric,
         level: studentRow.level,
-        faculty: (studentRow as { faculties: { name: string } | null }).faculties?.name ?? "",
-        department: (studentRow as { departments: { name: string } | null }).departments?.name ?? "",
+        faculty: firstRelation((studentRow as { faculties: { name: string }[] | { name: string } | null }).faculties)?.name ?? "",
+        department:
+          firstRelation((studentRow as { departments: { name: string }[] | { name: string } | null }).departments)?.name ?? "",
       });
 
       const [{ data: sessions }, { data: settings }] = await Promise.all([
@@ -224,13 +230,18 @@ export default function StudentAnalyticsPage() {
           ca: number;
           exam: number;
           total: number;
-          course_results: { courses: { code: string; title: string; unit: number } | null };
+          course_results:
+            | { courses: { code: string; title: string; unit: number }[] | { code: string; title: string; unit: number } | null }[]
+            | { courses: { code: string; title: string; unit: number }[] | { code: string; title: string; unit: number } | null }
+            | null;
         };
+        const courseResult = firstRelation(result.course_results);
+        const course = firstRelation(courseResult?.courses);
         return {
           id: result.id,
-          code: result.course_results?.courses?.code ?? "N/A",
-          title: result.course_results?.courses?.title ?? "Untitled Course",
-          unit: Number(result.course_results?.courses?.unit ?? 0),
+          code: course?.code ?? "N/A",
+          title: course?.title ?? "Untitled Course",
+          unit: Number(course?.unit ?? 0),
           ca: Number(result.ca ?? 0),
           exam: Number(result.exam ?? 0),
           total: Number(result.total ?? 0),

@@ -59,20 +59,28 @@ type ResultRow = {
   exam: number;
   total: number;
   created_at: string;
-  course_results: {
-    semester: string;
-    academic_sessions: { name: string } | null;
-    courses: { code: string; title: string; unit: number } | null;
-    lecturers: { full_name: string } | null;
-  };
+  course_results:
+    | {
+        semester: string;
+        academic_sessions: { name: string }[] | { name: string } | null;
+        courses: { code: string; title: string; unit: number }[] | { code: string; title: string; unit: number } | null;
+        lecturers: { full_name: string }[] | { full_name: string } | null;
+      }[]
+    | {
+        semester: string;
+        academic_sessions: { name: string }[] | { name: string } | null;
+        courses: { code: string; title: string; unit: number }[] | { code: string; title: string; unit: number } | null;
+        lecturers: { full_name: string }[] | { full_name: string } | null;
+      }
+    | null;
 };
 
 type RegistrationRow = {
   id: string;
   semester: string;
   created_at: string;
-  academic_sessions: { name: string } | null;
-  courses: { code: string; title: string; unit: number } | null;
+  academic_sessions: { name: string }[] | { name: string } | null;
+  courses: { code: string; title: string; unit: number }[] | { code: string; title: string; unit: number } | null;
 };
 
 type StudentRow = {
@@ -85,8 +93,8 @@ type StudentRow = {
   is_login_enabled: boolean;
   is_course_reg_enabled: boolean;
   created_at: string;
-  faculties: { name: string } | null;
-  departments: { name: string } | null;
+  faculties: { name: string }[] | { name: string } | null;
+  departments: { name: string }[] | { name: string } | null;
 };
 
 const buttonClass =
@@ -94,6 +102,11 @@ const buttonClass =
 
 function normalizeMatric(value: string) {
   return value.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function firstRelation<T>(value: T[] | T | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
 }
 
 function CustomDropdown({
@@ -240,13 +253,17 @@ export default function AdminStudentProfilePage() {
         return;
       }
 
+      const typedStudentRow = studentRow as StudentRow;
+      const facultyRow = firstRelation(typedStudentRow.faculties);
+      const departmentRow = firstRelation(typedStudentRow.departments);
+
       const mappedStudent: StudentProfile = {
         id: studentRow.id,
         fullName: studentRow.full_name,
         matric: studentRow.matric,
         dob: studentRow.dob,
-        faculty: (studentRow as StudentRow).faculties?.name ?? "",
-        department: (studentRow as StudentRow).departments?.name ?? "",
+        faculty: facultyRow?.name ?? "",
+        department: departmentRow?.name ?? "",
         level: studentRow.level,
         passportDataUrl: studentRow.passport_url ?? undefined,
         isLoginEnabled: Boolean(studentRow.is_login_enabled),
@@ -268,18 +285,24 @@ export default function AdminStudentProfilePage() {
         setError(resultsErr.message);
         setResults([]);
       } else {
-        const mappedResults: ResultItem[] = ((resultRows ?? []) as ResultRow[]).map((row) => ({
-          id: row.id,
-          session: row.course_results?.academic_sessions?.name ?? "Unknown Session",
-          semester: row.course_results?.semester ?? "Unknown Semester",
-          courseCode: row.course_results?.courses?.code ?? "N/A",
-          courseTitle: row.course_results?.courses?.title ?? "Untitled Course",
-          unit: Number(row.course_results?.courses?.unit ?? 0),
-          lecturerName: row.course_results?.lecturers?.full_name ?? "Unknown Lecturer",
+        const mappedResults: ResultItem[] = ((resultRows ?? []) as ResultRow[]).map((row) => {
+          const courseResult = firstRelation(row.course_results);
+          const session = firstRelation(courseResult?.academic_sessions);
+          const course = firstRelation(courseResult?.courses);
+          const lecturer = firstRelation(courseResult?.lecturers);
+          return {
+            id: row.id,
+            session: session?.name ?? "Unknown Session",
+            semester: courseResult?.semester ?? "Unknown Semester",
+            courseCode: course?.code ?? "N/A",
+            courseTitle: course?.title ?? "Untitled Course",
+            unit: Number(course?.unit ?? 0),
+            lecturerName: lecturer?.full_name ?? "Unknown Lecturer",
           ca: Number(row.ca ?? 0),
           exam: Number(row.exam ?? 0),
           total: Number(row.total ?? 0),
-        }));
+          };
+        });
         setResults(mappedResults);
       }
 
@@ -293,15 +316,19 @@ export default function AdminStudentProfilePage() {
         setError((prev) => prev || regErr.message);
         setRegistrations([]);
       } else {
-        const mappedRegistrations: RegistrationItem[] = ((regRows ?? []) as RegistrationRow[]).map((row) => ({
-          id: row.id,
-          session: row.academic_sessions?.name ?? "Unknown Session",
-          semester: row.semester ?? "Unknown Semester",
-          courseCode: row.courses?.code ?? "N/A",
-          courseTitle: row.courses?.title ?? "Untitled Course",
-          unit: Number(row.courses?.unit ?? 0),
-          createdAt: row.created_at,
-        }));
+        const mappedRegistrations: RegistrationItem[] = ((regRows ?? []) as RegistrationRow[]).map((row) => {
+          const session = firstRelation(row.academic_sessions);
+          const course = firstRelation(row.courses);
+          return {
+            id: row.id,
+            session: session?.name ?? "Unknown Session",
+            semester: row.semester ?? "Unknown Semester",
+            courseCode: course?.code ?? "N/A",
+            courseTitle: course?.title ?? "Untitled Course",
+            unit: Number(course?.unit ?? 0),
+            createdAt: row.created_at,
+          };
+        });
         setRegistrations(mappedRegistrations);
       }
 

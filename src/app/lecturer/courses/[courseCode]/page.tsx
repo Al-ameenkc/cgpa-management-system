@@ -63,7 +63,7 @@ type DbResultRow = {
   course_result_rows: Array<{
     ca: number;
     exam: number;
-    students: { matric: string } | null;
+    students: { matric: string }[] | { matric: string } | null;
   }>;
 };
 
@@ -118,6 +118,11 @@ function safeReadJSON<T>(key: string, fallback: T): T {
 
 function resultId(courseId: string, session: string, semester: string) {
   return `${courseId}__${session}__${semester}`.toUpperCase().replace(/\s+/g, "_");
+}
+
+function firstRelation<T>(value: T[] | T | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
 }
 
 function clampNumber(value: string, min: number, max: number): number | "" {
@@ -315,8 +320,8 @@ export default function LecturerCourseUploadPage() {
         unit: Number(c.unit ?? 0),
         level: c.level,
         semester: c.semester,
-        faculty: (c.faculties as { name: string } | null)?.name ?? "",
-        department: (c.departments as { name: string } | null)?.name ?? "",
+        faculty: firstRelation(c.faculties)?.name ?? "",
+        department: firstRelation(c.departments)?.name ?? "",
       }))
     );
     setStudents(
@@ -330,18 +335,18 @@ export default function LecturerCourseUploadPage() {
         isLoginEnabled: Boolean(s.is_login_enabled),
         isCourseRegEnabled: Boolean(s.is_course_reg_enabled),
         createdAt: s.created_at,
-        faculty: (s.faculties as { name: string } | null)?.name ?? "",
-        department: (s.departments as { name: string } | null)?.name ?? "",
+        faculty: firstRelation(s.faculties)?.name ?? "",
+        department: firstRelation(s.departments)?.name ?? "",
       }))
     );
     setRegistrations(
       (registrationRows ?? [])
-        .filter((r) => ((r.academic_sessions as { name: string } | null)?.name ?? "") === resolvedSessionName)
+        .filter((r) => (firstRelation(r.academic_sessions)?.name ?? "") === resolvedSessionName)
         .map((r) => ({
           id: r.id,
-          courseId: (r.courses as { id: string } | null)?.id ?? "",
-          matric: (r.students as { matric: string } | null)?.matric ?? "",
-          session: (r.academic_sessions as { name: string } | null)?.name ?? "",
+          courseId: firstRelation(r.courses)?.id ?? "",
+          matric: firstRelation(r.students)?.matric ?? "",
+          session: firstRelation(r.academic_sessions)?.name ?? "",
           semester: r.semester,
           createdAt: r.created_at,
         }))
@@ -385,7 +390,7 @@ export default function LecturerCourseUploadPage() {
         lecturerUsername: lecturerRow.username,
         lecturerName: lecturerRow.full_name,
         courseIds: grouped.get(a.id) ?? [],
-        session: (a.academic_sessions as { name: string } | null)?.name ?? resolvedSessionName,
+        session: firstRelation(a.academic_sessions)?.name ?? resolvedSessionName,
         semester: a.semester,
         createdAt: a.created_at,
       }))
@@ -725,7 +730,7 @@ export default function LecturerCourseUploadPage() {
       if (!sessionRow.data?.id) return;
       const resultRow = await supabase
         .from("course_results")
-        .select("id, status, course_result_rows(ca, exam, students(matric))")
+        .select("id, status, edit_unlocked, course_result_rows(ca, exam, students(matric))")
         .eq("course_id", course.id)
         .eq("session_id", sessionRow.data.id)
         .eq("semester", semester)
@@ -744,7 +749,7 @@ export default function LecturerCourseUploadPage() {
         editUnlocked: Boolean(dbResult.edit_unlocked),
         updatedAt: new Date().toISOString(),
         rows: (dbResult.course_result_rows ?? []).map((r) => ({
-          matric: r.students?.matric?.toUpperCase() ?? "",
+          matric: firstRelation(r.students)?.matric?.toUpperCase() ?? "",
           ca: Number(r.ca ?? 0),
           exam: Number(r.exam ?? 0),
         })),
@@ -776,11 +781,12 @@ export default function LecturerCourseUploadPage() {
       alert("No saved result record found yet.");
       return;
     }
+    const latestStatus = resultRow.data.status as "draft" | "submitted";
     const unlocked = Boolean(resultRow.data.edit_unlocked);
     setResultsStore((prev) =>
       prev.map((x) =>
         x.id === resultId(course.id, session, semester)
-          ? { ...x, status: resultRow.data.status as "draft" | "submitted", editUnlocked: unlocked }
+          ? { ...x, status: latestStatus, editUnlocked: unlocked }
           : x
       )
     );

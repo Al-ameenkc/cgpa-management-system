@@ -33,8 +33,13 @@ type SessionMeta = {
 type LecturerAssignmentRow = {
   id: string;
   created_at: string;
-  lecturers: { full_name: string } | null;
+  lecturers: { full_name: string }[] | { full_name: string } | null;
 };
+
+function firstRelation<T>(value: T[] | T | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
 
 export default function RegisteredCoursesPage() {
   const router = useRouter();
@@ -81,8 +86,9 @@ export default function RegisteredCoursesPage() {
         id: studentRow.id,
         fullName: studentRow.full_name,
         matric: studentRow.matric,
-        faculty: (studentRow as { faculties: { name: string } | null }).faculties?.name ?? "",
-        department: (studentRow as { departments: { name: string } | null }).departments?.name ?? "",
+        faculty: firstRelation((studentRow as { faculties: { name: string }[] | { name: string } | null }).faculties)?.name ?? "",
+        department:
+          firstRelation((studentRow as { departments: { name: string }[] | { name: string } | null }).departments)?.name ?? "",
         level: studentRow.level,
         passportDataUrl: studentRow.passport_url ?? null,
       };
@@ -175,7 +181,7 @@ export default function RegisteredCoursesPage() {
         );
         const nameByAssignment = new Map<string, string>();
         for (const row of sortedAssignments) {
-          nameByAssignment.set(row.id, row.lecturers?.full_name ?? "Not Assigned");
+          nameByAssignment.set(row.id, firstRelation(row.lecturers)?.full_name ?? "Not Assigned");
         }
         for (const row of lecturerCourseRows ?? []) {
           if (!lecturerMap.has(row.course_id)) {

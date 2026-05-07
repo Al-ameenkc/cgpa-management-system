@@ -41,11 +41,16 @@ type CourseRegistration = {
 type LecturerAssignmentRow = {
   id: string;
   created_at: string;
-  lecturers: { full_name: string } | null;
+  lecturers: { full_name: string }[] | { full_name: string } | null;
 };
 
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
+
+function firstRelation<T>(value: T[] | T | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
 
 export default function StudentDashboardPage() {
   const router = useRouter();
@@ -96,8 +101,8 @@ export default function StudentDashboardPage() {
           fullName: s.full_name,
           matric: s.matric,
           dob: String(s.dob),
-          faculty: (s as any).faculties?.name ?? "",
-          department: (s as any).departments?.name ?? "",
+          faculty: firstRelation((s as any).faculties)?.name ?? "",
+          department: firstRelation((s as any).departments)?.name ?? "",
           level: s.level,
           passportDataUrl: s.passport_url ?? null,
           isLoginEnabled: s.is_login_enabled,
@@ -215,8 +220,8 @@ export default function StudentDashboardPage() {
             code: c.code,
             title: c.title,
             unit: c.unit,
-            faculty: c.faculties?.name ?? "",
-            department: c.departments?.name ?? "",
+            faculty: firstRelation(c.faculties)?.name ?? "",
+            department: firstRelation(c.departments)?.name ?? "",
             level: c.level,
             semester: c.semester,
           }));
@@ -241,7 +246,7 @@ export default function StudentDashboardPage() {
             );
             const namesByAssignmentId = new Map<string, string>();
             for (const assignment of sortedAssignments) {
-              namesByAssignmentId.set(assignment.id, assignment.lecturers?.full_name ?? "Not Assigned");
+              namesByAssignmentId.set(assignment.id, firstRelation(assignment.lecturers)?.full_name ?? "Not Assigned");
             }
 
             const map = new Map<string, string[]>();

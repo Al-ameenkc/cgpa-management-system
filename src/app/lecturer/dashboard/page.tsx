@@ -27,8 +27,8 @@ type LecturerDbRow = {
   id: string;
   full_name: string;
   username: string;
-  faculties: { name: string } | null;
-  departments: { name: string } | null;
+  faculties: { name: string }[] | { name: string } | null;
+  departments: { name: string }[] | { name: string } | null;
 };
 
 type CourseDbRow = {
@@ -38,8 +38,8 @@ type CourseDbRow = {
   unit: number;
   level: string;
   semester: string;
-  faculties: { name: string } | null;
-  departments: { name: string } | null;
+  faculties: { name: string }[] | { name: string } | null;
+  departments: { name: string }[] | { name: string } | null;
 };
 
 type SubmittedResultItem = {
@@ -51,6 +51,11 @@ type SubmittedResultItem = {
 
 const buttonClass =
   "px-4 py-2 rounded-lg bg-black text-white text-sm border border-black hover:bg-gray-800 active:bg-white active:text-black transition";
+
+function firstRelation<T>(value: T[] | T | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
 
 export default function LecturerDashboardPage() {
   const [profile, setProfile] = useState<LecturerProfile | null>(null);
@@ -97,8 +102,8 @@ export default function LecturerDashboardPage() {
         id: lecturerRow.id,
         name: lecturerRow.full_name,
         username: lecturerRow.username,
-        faculty: lecturerRow.faculties?.name ?? "",
-        department: lecturerRow.departments?.name ?? "",
+        faculty: firstRelation(lecturerRow.faculties)?.name ?? "",
+        department: firstRelation(lecturerRow.departments)?.name ?? "",
       };
       setProfile(lecturerProfile);
       localStorage.setItem("lecturerProfile", JSON.stringify(lecturerProfile));
@@ -176,8 +181,8 @@ export default function LecturerDashboardPage() {
           code: c.code,
           title: c.title,
           unit: Number(c.unit ?? 0),
-          faculty: c.faculties?.name ?? "",
-          department: c.departments?.name ?? "",
+          faculty: firstRelation(c.faculties)?.name ?? "",
+          department: firstRelation(c.departments)?.name ?? "",
           level: c.level,
           semester: c.semester,
         }))
@@ -194,8 +199,8 @@ export default function LecturerDashboardPage() {
       setSubmittedResults(
         (submittedRows ?? []).map((r) => ({
           id: r.id,
-          courseCode: (r.courses as { code: string } | null)?.code ?? "N/A",
-          courseTitle: (r.courses as { title: string } | null)?.title ?? "Untitled Course",
+          courseCode: firstRelation(r.courses)?.code ?? "N/A",
+          courseTitle: firstRelation(r.courses)?.title ?? "Untitled Course",
           updatedAt: r.updated_at,
         }))
       );

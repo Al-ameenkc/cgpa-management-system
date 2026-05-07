@@ -29,6 +29,11 @@ type SessionMeta = {
   semester: string;
 };
 
+function firstRelation<T>(value: T[] | T | null | undefined): T | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
+
 export default function StudentExamCardPage() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
@@ -73,8 +78,9 @@ export default function StudentExamCardPage() {
         id: studentRow.id,
         fullName: studentRow.full_name,
         matric: studentRow.matric,
-        faculty: (studentRow as { faculties: { name: string } | null }).faculties?.name ?? "",
-        department: (studentRow as { departments: { name: string } | null }).departments?.name ?? "",
+        faculty: firstRelation((studentRow as { faculties: { name: string }[] | { name: string } | null }).faculties)?.name ?? "",
+        department:
+          firstRelation((studentRow as { departments: { name: string }[] | { name: string } | null }).departments)?.name ?? "",
         level: studentRow.level,
         passportDataUrl: studentRow.passport_url ?? null,
       };
